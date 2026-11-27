@@ -19,6 +19,7 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/acl"
 	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/deviceproof"
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
@@ -57,6 +58,11 @@ type SingBox struct {
 	// deviceLimitFunc resolves a user UUID to (limit, hasLimit) for gate-keeping.
 	// Set once by SetDeviceLimitFunc and forwarded to every new ConnTracker.
 	deviceLimitFunc func(string) (int, bool)
+
+	// deviceProof checks the handshake device proof on every TLS connection.
+	// Nil when device_proof.mode is off. Kept across restarts so its replay
+	// cache survives a reload.
+	deviceProof *deviceproof.Verifier
 
 	// aclFunc resolves a user UUID to their destination policy.
 	// Set once by SetACLFunc and forwarded to every new ConnTracker.
@@ -116,7 +122,7 @@ func (s *SingBox) ACLDenials() uint64 {
 }
 
 func New(cfg config.KernelConfig) *SingBox {
-	return &SingBox{cfg: cfg}
+	return &SingBox{cfg: cfg, deviceProof: newDeviceProof(cfg.DeviceProof)}
 }
 
 var _ kernel.Kernel = (*SingBox)(nil)
@@ -154,7 +160,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	nlog.Core().Debug("sing-box config generated", "len", len(data))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ctx = boxContext(ctx)
+	ctx = s.withDeviceProof(boxContext(ctx))
 
 	opts, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {

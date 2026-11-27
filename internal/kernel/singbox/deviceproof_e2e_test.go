@@ -1,0 +1,266 @@
+package singbox
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/option"
+	singJSON "github.com/sagernet/sing/common/json"
+
+	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/deviceproof"
+)
+
+// These tests run a real sing-box instance with a Trojan-over-TLS inbound,
+// built the same way the node builds it (boxContext + withDeviceProof), and
+// connect to it as a client would.
+
+const (
+	e2ePassword = "e2e-test-password"
+	e2eNodeID   = "node-e2e"
+	e2eSession  = "sess-e2e"
+)
+
+type e2eNode struct {
+	addr   string
+	device *ecdsa.PrivateKey
+	dkid   string
+	echo   *net.TCPAddr
+}
+
+func startE2ENode(t *testing.T, mode string) *e2eNode {
+	t.Helper()
+	dir := t.TempDir()
+
+	// The device registered for the session, written the way config expects.
+	device, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, _ := x509.MarshalPKIXPublicKey(&device.PublicKey)
+	devicesFile := filepath.Join(dir, "devices.json")
+	devicesJSON, _ := json.Marshal(map[string]string{e2eSession: base64.StdEncoding.EncodeToString(spki)})
+	if err := os.WriteFile(devicesFile, devicesJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dkid, _ := deviceproof.DeviceKeyID(&device.PublicKey)
+
+	certFile, keyFile := writeServerCert(t, dir)
+	port := freePort(t)
+
+	s := New(config.KernelConfig{DeviceProof: config.DeviceProofConfig{
+		Mode: mode, NodeID: e2eNodeID, DevicesFile: devicesFile,
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ctx = s.withDeviceProof(boxContext(ctx))
+
+	raw := fmt.Sprintf(`{
+	  "log": {"disabled": true},
+	  "inbounds": [{
+	    "type": "trojan", "tag": "in", "listen": "127.0.0.1", "listen_port": %d,
+	    "users": [{"name": "u", "password": %q}],
+	    "tls": {"enabled": true, "certificate_path": %q, "key_path": %q}
+	  }],
+	  "outbounds": [{"type": "direct", "tag": "direct"}]
+	}`, port, e2ePassword, certFile, keyFile)
+	opts, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, []byte(raw))
+	if err != nil {
+		t.Fatalf("parse options: %v", err)
+	}
+	instance, err := box.New(box.Options{Context: ctx, Options: opts})
+	if err != nil {
+		t.Fatalf("box.New: %v", err)
+	}
+	if err := instance.Start(); err != nil {
+		t.Fatalf("box start: %v", err)
+	}
+	t.Cleanup(func() { instance.Close() })
+
+	return &e2eNode{
+		addr:   fmt.Sprintf("127.0.0.1:%d", port),
+		device: device,
+		dkid:   dkid,
+		echo:   startEcho(t),
+	}
+}
+
+// connect opens a TLS connection, optionally sends a device proof, then sends
+// a Trojan request for the echo server. It reports whether data came back.
+func (n *e2eNode) connect(t *testing.T, proof func(*tls.Conn) []byte) bool {
+	t.Helper()
+	conn, err := tls.Dial("tcp", n.addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("tls dial: %v", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	var out []byte
+	if proof != nil {
+		out = append(out, proof(conn)...)
+	}
+	out = append(out, trojanRequest(e2ePassword, n.echo)...)
+	payload := []byte("data through the tunnel")
+	out = append(out, payload...)
+	if _, err := conn.Write(out); err != nil {
+		return false
+	}
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		return false
+	}
+	return string(got) == string(payload)
+}
+
+func (n *e2eNode) validProof(t *testing.T) func(*tls.Conn) []byte {
+	return func(conn *tls.Conn) []byte {
+		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+		cert, err := deviceproof.IssueCert(n.device, n.dkid, e2eSession, pub, time.Now(), 10*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := conn.ConnectionState()
+		exporter, err := state.ExportKeyingMaterial(deviceproof.ExporterLabel, nil, deviceproof.ExporterLen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := deviceproof.BuildPreamble(cert, priv, e2eNodeID, exporter, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+}
+
+// The baseline: with the feature off, the config file alone is enough. This
+// is today's behaviour and the reason the feature exists.
+func TestE2E_OffMode_CredentialAloneConnects(t *testing.T) {
+	n := startE2ENode(t, "off")
+	if !n.connect(t, nil) {
+		t.Fatal("baseline broken: a correct Trojan credential could not connect with device proof off")
+	}
+}
+
+// The stolen-config case: correct credential, no device key.
+func TestE2E_Enforce_CredentialAloneIsRejected(t *testing.T) {
+	n := startE2ENode(t, "enforce")
+	if n.connect(t, nil) {
+		t.Fatal("a connection with the right credential but no device proof got through")
+	}
+}
+
+func TestE2E_Enforce_ValidProofConnects(t *testing.T) {
+	n := startE2ENode(t, "enforce")
+	if !n.connect(t, n.validProof(t)) {
+		t.Fatal("a connection with a valid device proof was rejected")
+	}
+}
+
+// A proof captured from one connection and replayed on another.
+func TestE2E_Enforce_ProofFromAnotherConnectionIsRejected(t *testing.T) {
+	n := startE2ENode(t, "enforce")
+	var captured []byte
+	if !n.connect(t, func(c *tls.Conn) []byte {
+		captured = n.validProof(t)(c)
+		return captured
+	}) {
+		t.Fatal("setup: the original connection should have been accepted")
+	}
+	if n.connect(t, func(*tls.Conn) []byte { return captured }) {
+		t.Fatal("a proof replayed on a different TLS connection got through")
+	}
+}
+
+// Report mode must not break clients that have not been upgraded yet.
+func TestE2E_Report_OldClientStillConnects(t *testing.T) {
+	n := startE2ENode(t, "report")
+	if !n.connect(t, nil) {
+		t.Fatal("report mode broke a client that sends no device proof")
+	}
+}
+
+func trojanRequest(password string, dst *net.TCPAddr) []byte {
+	sum := sha256.Sum224([]byte(password))
+	req := []byte(hex.EncodeToString(sum[:]))
+	req = append(req, '\r', '\n', 0x01, 0x01)
+	req = append(req, dst.IP.To4()...)
+	req = binary.BigEndian.AppendUint16(req, uint16(dst.Port))
+	return append(req, '\r', '\n')
+}
+
+func startEcho(t *testing.T) *net.TCPAddr {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.Copy(c, c) }()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr)
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func writeServerCert(t *testing.T, dir string) (certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "node.test"},
+		DNSNames:     []string{"node.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, _ := x509.MarshalECPrivateKey(key)
+	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600)
+	return certFile, keyFile
+}

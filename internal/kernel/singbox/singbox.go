@@ -19,7 +19,6 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/acl"
 	"github.com/cedar2025/xboard-node/internal/config"
-	"github.com/cedar2025/xboard-node/internal/deviceproof"
 	"github.com/cedar2025/xboard-node/internal/kernel"
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/nlog"
@@ -60,9 +59,8 @@ type SingBox struct {
 	deviceLimitFunc func(string) (int, bool)
 
 	// deviceProof checks the handshake device proof on every TLS connection.
-	// Nil when device_proof.mode is off. Kept across restarts so its replay
-	// cache survives a reload.
-	deviceProof *deviceproof.Verifier
+	// Kept across restarts so its replay cache survives a reload.
+	deviceProof *deviceProofState
 
 	// aclFunc resolves a user UUID to their destination policy.
 	// Set once by SetACLFunc and forwarded to every new ConnTracker.
@@ -196,6 +194,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	s.users = users
 	s.nodeConfig = nodeConfig
 	s.tls = tls
+	s.deviceProof.sync(nodeConfig, users)
 
 	// Fresh tracker on full restart.
 	s.connTracker = NewConnTracker(0)
@@ -373,6 +372,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	s.users = users
 	s.nodeConfig = nodeConfig
 	s.tls = tls
+	s.deviceProof.sync(nodeConfig, users)
 	return nil
 }
 
@@ -527,6 +527,7 @@ func (s *SingBox) AddUsers(users []model.UserSpec) (int, error) {
 		return 0, err
 	}
 	s.users = merged
+	s.deviceProof.sync(s.nodeConfig, s.users)
 	return len(toAdd), nil
 }
 
@@ -561,6 +562,7 @@ func (s *SingBox) RemoveUsers(users []model.UserSpec) (int, error) {
 		return 0, err
 	}
 	s.users = kept
+	s.deviceProof.sync(s.nodeConfig, s.users)
 	return removed, nil
 }
 
@@ -582,6 +584,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 			s.connTracker.SetUserMap(buildUserMap(users))
 		}
 		s.users = users
+		s.deviceProof.sync(s.nodeConfig, s.users)
 		return 0, 0, nil
 	}
 
@@ -589,6 +592,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 		return 0, 0, err
 	}
 	s.users = users
+	s.deviceProof.sync(s.nodeConfig, s.users)
 	return
 }
 

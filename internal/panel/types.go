@@ -179,6 +179,9 @@ type NodeConfig struct {
 	// a policy that happens to be empty" — the first must behave exactly as
 	// the node did before ACL existed. See docs-user-acl.md §3.4.
 	ACL *ACLConfig `json:"acl,omitempty"`
+
+	// DeviceProof turns on the handshake device proof. Nil = off.
+	DeviceProof *DeviceProofConfig `json:"device_proof,omitempty"`
 }
 
 // ACLConfig mirrors model.ACLConfig on the wire.
@@ -338,6 +341,23 @@ type User struct {
 	// ACLGroups lists the ACL group IDs this user belongs to, already merged
 	// and deduplicated panel-side. Absent or empty = no group.
 	ACLGroups []string `json:"acl_groups,omitempty"`
+	// DeviceProofs lists, for each of the user's live sessions, the device
+	// public key its handshake device proof must verify under. Sent only when
+	// the node's device-proof mode is not off.
+	DeviceProofs []DeviceProofKey `json:"device_proofs,omitempty"`
+}
+
+// DeviceProofKey ties one client session to its enrolled device key.
+type DeviceProofKey struct {
+	SID    string `json:"sid"`
+	PubKey string `json:"pubkey"` // base64 SubjectPublicKeyInfo DER, ECDSA P-256
+}
+
+// DeviceProofConfig is the node's handshake device-proof setting. Absent
+// means off.
+type DeviceProofConfig struct {
+	Mode   string `json:"mode"`    // "report" or "enforce"
+	NodeID string `json:"node_id"` // identifier clients sign into each proof
 }
 
 type UsersResponse struct {

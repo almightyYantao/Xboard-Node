@@ -30,6 +30,7 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/deviceproof"
+	"github.com/cedar2025/xboard-node/internal/model"
 )
 
 // These tests run a real sing-box instance with a Trojan-over-TLS inbound,
@@ -43,6 +44,8 @@ const (
 )
 
 type e2eNode struct {
+	box    *SingBox
+	pubB64 string
 	addr   string
 	device *ecdsa.PrivateKey
 	dkid   string
@@ -69,9 +72,13 @@ func startE2ENode(t *testing.T, mode string) *e2eNode {
 	certFile, keyFile := writeServerCert(t, dir)
 	port := freePort(t)
 
-	s := New(config.KernelConfig{DeviceProof: config.DeviceProofConfig{
-		Mode: mode, NodeID: e2eNodeID, DevicesFile: devicesFile,
-	}})
+	// mode "panel" = nothing in the node's own config; the test drives the
+	// setting the way the panel would, through sync.
+	var local config.DeviceProofConfig
+	if mode != "panel" {
+		local = config.DeviceProofConfig{Mode: mode, NodeID: e2eNodeID, DevicesFile: devicesFile}
+	}
+	s := New(config.KernelConfig{DeviceProof: local})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ctx = s.withDeviceProof(boxContext(ctx))
@@ -99,6 +106,8 @@ func startE2ENode(t *testing.T, mode string) *e2eNode {
 	t.Cleanup(func() { instance.Close() })
 
 	return &e2eNode{
+		box:    s,
+		pubB64: base64.StdEncoding.EncodeToString(spki),
 		addr:   fmt.Sprintf("127.0.0.1:%d", port),
 		device: device,
 		dkid:   dkid,
@@ -263,4 +272,91 @@ func writeServerCert(t *testing.T, dir string) (certFile, keyFile string) {
 	os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
 	os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600)
 	return certFile, keyFile
+}
+
+// panelState is what the panel would send: the node's mode, and one user
+// whose session has (or has not) an enrolled device key.
+func (n *e2eNode) panelState(mode string, enrolled bool) (*model.NodeSpec, []model.UserSpec) {
+	nc := &model.NodeSpec{}
+	if mode != "off" {
+		nc.DeviceProof = &model.DeviceProofSpec{Mode: mode, NodeID: e2eNodeID}
+	}
+	user := model.UserSpec{ID: 1, UUID: e2ePassword}
+	if enrolled {
+		user.DeviceProofs = []model.DeviceProofKey{{SID: e2eSession, PubKey: n.pubB64}}
+	}
+	return nc, []model.UserSpec{user}
+}
+
+// The whole point of driving this from the panel: switch a running node to
+// enforce, and take one session away again, without restarting the kernel.
+func TestE2E_PanelDriven_ModeAndSessionsFollowThePanel(t *testing.T) {
+	n := startE2ENode(t, "panel")
+
+	if !n.connect(t, nil) {
+		t.Fatal("before the panel says anything, a plain credential must still connect")
+	}
+
+	n.box.deviceProof.sync(n.panelState("enforce", true))
+	if n.connect(t, nil) {
+		t.Fatal("after the panel switched to enforce, a credential without a proof got through")
+	}
+	if !n.connect(t, n.validProof(t)) {
+		t.Fatal("the enrolled device was rejected after the panel switched to enforce")
+	}
+
+	// The user logs out (or the device is banned): the panel stops sending
+	// that session's key.
+	n.box.deviceProof.sync(n.panelState("enforce", false))
+	if n.connect(t, n.validProof(t)) {
+		t.Fatal("a session the panel no longer lists still got through")
+	}
+
+	n.box.deviceProof.sync(n.panelState("off", false))
+	if !n.connect(t, nil) {
+		t.Fatal("switching back to off did not restore plain connections")
+	}
+}
+
+func TestDeviceProofSync_UnknownModeKeepsTheCurrentOne(t *testing.T) {
+	d := newDeviceProof(config.DeviceProofConfig{})
+	d.sync(&model.NodeSpec{DeviceProof: &model.DeviceProofSpec{Mode: "enforce", NodeID: "n"}}, nil)
+
+	d.sync(&model.NodeSpec{DeviceProof: &model.DeviceProofSpec{Mode: "strict", NodeID: "n"}}, nil)
+
+	if got := d.verifier.Mode(); got != deviceproof.ModeEnforce {
+		t.Fatalf("mode = %q after an unknown mode from the panel, want it to stay enforce", got)
+	}
+}
+
+func TestDeviceProofSync_BadKeyOnlyDropsThatSession(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	spki, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	d := newDeviceProof(config.DeviceProofConfig{})
+
+	d.sync(&model.NodeSpec{DeviceProof: &model.DeviceProofSpec{Mode: "enforce"}}, []model.UserSpec{{
+		ID: 1,
+		DeviceProofs: []model.DeviceProofKey{
+			{SID: "bad", PubKey: "not base64 at all"},
+			{SID: "good", PubKey: base64.StdEncoding.EncodeToString(spki)},
+		},
+	}})
+
+	keys := *d.keys.Load()
+	if _, ok := keys["good"]; !ok {
+		t.Fatal("a bad entry took a valid session down with it")
+	}
+	if _, ok := keys["bad"]; ok {
+		t.Fatal("an unparseable key was accepted")
+	}
+}
+
+func TestDeviceProofSync_LocalConfigOverridesThePanel(t *testing.T) {
+	d := newDeviceProof(config.DeviceProofConfig{Mode: "enforce", NodeID: "local", DevicesFile: "/nonexistent"})
+
+	d.sync(&model.NodeSpec{}, nil) // the panel says "off"
+
+	if got := d.verifier.Mode(); got != deviceproof.ModeEnforce {
+		t.Fatalf("mode = %q, want the node's own config (enforce) to win", got)
+	}
 }

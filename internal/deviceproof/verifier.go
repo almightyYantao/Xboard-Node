@@ -71,7 +71,7 @@ const (
 // Verifier checks handshake device proofs. It implements sing-box's
 // tls.ServerHandshakeHook.
 type Verifier struct {
-	nodeID string
+	nodeID atomic.Value // string
 	lookup DeviceLookup
 	onFail func(Failure)
 	now    func() time.Time
@@ -84,15 +84,18 @@ type Verifier struct {
 // NewVerifier builds a verifier. onFail may be nil.
 func NewVerifier(mode Mode, nodeID string, lookup DeviceLookup, onFail func(Failure)) *Verifier {
 	v := &Verifier{
-		nodeID: nodeID,
 		lookup: lookup,
 		onFail: onFail,
 		now:    time.Now,
 		nonces: make(map[[nonceLen]byte]int64),
 	}
 	v.mode.Store(mode)
+	v.nodeID.Store(nodeID)
 	return v
 }
+
+// SetNodeID changes the node identifier proofs must be signed for.
+func (v *Verifier) SetNodeID(id string) { v.nodeID.Store(id) }
 
 // SetMode switches the rollout stage for new connections.
 func (v *Verifier) SetMode(m Mode) { v.mode.Store(m) }
@@ -198,7 +201,7 @@ func (v *Verifier) verify(conn aTLS.Conn) *Failure {
 	if err != nil {
 		return &Failure{Step: StepInternal, SID: sid, Err: fmt.Errorf("tls exporter: %w", err)}
 	}
-	if !ed25519.Verify(cert.ephemPK, handshakeMessage(v.nodeID, ts, nonce[:], exporter), sig) {
+	if !ed25519.Verify(cert.ephemPK, handshakeMessage(v.nodeID.Load().(string), ts, nonce[:], exporter), sig) {
 		return &Failure{Step: StepBinding, SID: sid, Err: errors.New("handshake signature does not match this connection")}
 	}
 

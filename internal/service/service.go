@@ -1569,6 +1569,12 @@ func computeConfigHash(cfg *model.NodeSpec) string {
 		aclData, _ := json.Marshal(cfg.ACL)
 		h.Write(aclData)
 	}
+	// Same story for the device proof setting: out of the kernel hash, but a
+	// mode change still has to be noticed here.
+	if cfg.DeviceProof != nil {
+		dpData, _ := json.Marshal(cfg.DeviceProof)
+		h.Write(dpData)
+	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
@@ -1595,6 +1601,15 @@ func computeUserHash(users []model.UserSpec) string {
 		for _, g := range u.ACLGroups {
 			io.WriteString(h, "\x00")
 			io.WriteString(h, g)
+		}
+		// A session that logs in, logs out or re-enrols changes which device
+		// keys the node must accept, without changing anything else about
+		// the user.
+		for _, k := range u.DeviceProofs {
+			io.WriteString(h, "\x01")
+			io.WriteString(h, k.SID)
+			io.WriteString(h, "\x00")
+			io.WriteString(h, k.PubKey)
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))

@@ -66,6 +66,13 @@ type NodeSpec struct {
 	// must stay out of the hash. The service folds it into its own config
 	// hash separately (see computeConfigHash) so changes are still noticed.
 	ACL *ACLConfig `json:"-"`
+
+	// DeviceProof is the handshake device-proof setting. Nil = off.
+	//
+	// json:"-" for the same reason as ACL: it is checked in-process on each
+	// connection, so changing it must not alter the kernel hash and restart
+	// the kernel. computeConfigHash folds it in separately.
+	DeviceProof *DeviceProofSpec `json:"-"`
 }
 
 // AutoThrottleConfig is the node-side auto-mitigation policy: when a user's
@@ -120,6 +127,21 @@ type UserSpec struct {
 	// and deduplicated by the panel. Empty = no group, so the node default
 	// applies.
 	ACLGroups []string
+	// DeviceProofs are the device keys enrolled for this user's live
+	// sessions; a handshake device proof must verify under one of them.
+	DeviceProofs []DeviceProofKey
+}
+
+// DeviceProofKey ties one client session to its enrolled device key.
+type DeviceProofKey struct {
+	SID    string
+	PubKey string // base64 SubjectPublicKeyInfo DER, ECDSA P-256
+}
+
+// DeviceProofSpec is the node's handshake device-proof setting.
+type DeviceProofSpec struct {
+	Mode   string
+	NodeID string
 }
 
 func (n *NodeSpec) GetProxyProtocol() bool {

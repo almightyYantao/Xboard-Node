@@ -150,3 +150,8 @@ func (p *MachinePanelControlPlane) Metrics() APIMetrics {
 	api := p.client.SnapshotMetrics()
 	return APIMetrics{Success: api.Success, Failure: api.Failure}
 }
+
+// WatchEvents implements EventWatcher.
+func (p *MachinePanelControlPlane) WatchEvents(ctx context.Context, onEvent func(kind string)) error {
+	return p.client.WatchEvents(ctx, onEvent)
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -29,6 +30,7 @@ import (
 	"github.com/cedar2025/xboard-node/internal/model"
 	"github.com/cedar2025/xboard-node/internal/monitor"
 	"github.com/cedar2025/xboard-node/internal/nlog"
+	"github.com/cedar2025/xboard-node/internal/panel"
 	"github.com/cedar2025/xboard-node/internal/tracker"
 )
 
@@ -70,6 +72,11 @@ type Service struct {
 	pullActive atomic.Bool
 	// pullResults delivers async pullViaAPI results back to the main goroutine.
 	pullResults chan pullResult
+
+	// pokeCh carries the panel's "pull now" signals into the service loop.
+	// Capacity 1: signals carry no data, so any number of them collapse into
+	// a single extra pull.
+	pokeCh chan struct{}
 
 	wsClient         controlplane.PushClient        // Push client (nil if push is not enabled)
 	wsEvents         chan controlplane.Event        // receives data events from push transport
@@ -192,6 +199,7 @@ func newService(cfg *config.Config, cp controlplane.ControlPlane) *Service {
 		wsEvents:     make(chan controlplane.Event, 16),
 		wsStatusCh:   make(chan controlplane.StatusChange, 4),
 		pullResults:  make(chan pullResult, 1),
+		pokeCh:       make(chan struct{}, 1),
 		pullLog:      nlog.Streak{Name: "poll control plane"},
 		pushLog:      nlog.Streak{Name: "push report"},
 		accessLog:    nlog.Streak{Name: "push access log"},
@@ -232,6 +240,7 @@ func (s *Service) Run(ctx context.Context) error {
 	defer wsDiscoveryTicker.Stop()
 
 	s.startWSClient(ctx)
+	go s.watchPanelEvents(ctx)
 
 	for {
 		select {
@@ -260,6 +269,9 @@ func (s *Service) Run(ctx context.Context) error {
 
 		case result := <-s.pullResults:
 			s.applyPullResult(ctx, result)
+
+		case <-s.pokeCh:
+			s.pullOnPoke(ctx)
 
 		case <-wsDiscoveryTicker.C:
 			s.wsDiscovery(ctx)
@@ -648,6 +660,76 @@ func (s *Service) handleWSEvent(ctx context.Context, event controlplane.Event) {
 
 // pullViaAPIAsync fetches config/users from the panel API in a background
 // goroutine and sends the result to pullResults for the main goroutine to apply.
+// poke asks the service loop for an immediate pull. Safe from any goroutine.
+func (s *Service) poke() {
+	select {
+	case s.pokeCh <- struct{}{}:
+	default: // one is already queued
+	}
+}
+
+// pullOnPoke runs an immediate pull in response to a panel signal.
+//
+// If a pull is already in flight it may have read the panel's state before
+// the change that triggered this signal, so its result cannot be trusted to
+// include it. Ask again shortly instead of dropping the signal.
+func (s *Service) pullOnPoke(ctx context.Context) {
+	if s.pullActive.Load() {
+		time.AfterFunc(pokeRetryDelay, s.poke)
+		return
+	}
+	nlog.Core().Debug("pulling now on panel signal")
+	s.pullViaAPIAsync(ctx)
+}
+
+// pokeRetryDelay is how soon a signal that arrived mid-pull is retried.
+const pokeRetryDelay = 500 * time.Millisecond
+
+// watchPanelEvents keeps the panel's signal stream open for the life of the
+// service, reconnecting with backoff. It never affects correctness: polling
+// runs regardless, the stream only shortens the wait.
+func (s *Service) watchPanelEvents(ctx context.Context) {
+	watcher, ok := s.source.(controlplane.EventWatcher)
+	if !ok || !s.source.SupportsPolling() {
+		return
+	}
+	const (
+		minBackoff = time.Second
+		maxBackoff = 30 * time.Second
+		// An older panel has no stream at all; look again now and then in
+		// case it gets upgraded, but do not hammer it.
+		unsupportedBackoff = 5 * time.Minute
+	)
+	backoff := minBackoff
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := watcher.WatchEvents(ctx, func(string) { s.poke() })
+		if ctx.Err() != nil {
+			return
+		}
+		wait := backoff
+		switch {
+		case errors.Is(err, panel.ErrEventsUnsupported):
+			wait = unsupportedBackoff
+		case time.Since(started) > maxBackoff:
+			// It was up for a while: this is an ordinary drop, start over.
+			backoff, wait = minBackoff, minBackoff
+		default:
+			backoff = min(backoff*2, maxBackoff)
+		}
+		nlog.Core().Debug("panel event stream ended, reconnecting", "error", err, "in", wait)
+		if !errors.Is(err, panel.ErrEventsUnsupported) {
+			// The stream may have been down while something changed.
+			s.poke()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
 func (s *Service) pullViaAPIAsync(ctx context.Context) {
 	if !s.source.SupportsPolling() {
 		return

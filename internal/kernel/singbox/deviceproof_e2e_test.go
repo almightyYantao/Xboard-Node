@@ -43,6 +43,10 @@ const (
 	e2eSession  = "sess-e2e"
 )
 
+// e2ePortOverride pins the listen port; the chain harness sets it so an
+// external client binary can be pointed at the node.
+var e2ePortOverride int
+
 type e2eNode struct {
 	box    *SingBox
 	pubB64 string
@@ -52,7 +56,7 @@ type e2eNode struct {
 	echo   *net.TCPAddr
 }
 
-func startE2ENode(t *testing.T, mode string) *e2eNode {
+func startE2ENode(t testing.TB, mode string) *e2eNode {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -70,7 +74,10 @@ func startE2ENode(t *testing.T, mode string) *e2eNode {
 	dkid, _ := deviceproof.DeviceKeyID(&device.PublicKey)
 
 	certFile, keyFile := writeServerCert(t, dir)
-	port := freePort(t)
+	port := e2ePortOverride
+	if port == 0 {
+		port = freePort(t)
+	}
 
 	// mode "panel" = nothing in the node's own config; the test drives the
 	// setting the way the panel would, through sync.
@@ -143,7 +150,7 @@ func (n *e2eNode) connect(t *testing.T, proof func(*tls.Conn) []byte) bool {
 	return string(got) == string(payload)
 }
 
-func (n *e2eNode) validProof(t *testing.T) func(*tls.Conn) []byte {
+func (n *e2eNode) validProof(t testing.TB) func(*tls.Conn) []byte {
 	return func(conn *tls.Conn) []byte {
 		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 		cert, err := deviceproof.IssueCert(n.device, n.dkid, e2eSession, pub, time.Now(), 10*time.Minute)
@@ -219,7 +226,7 @@ func trojanRequest(password string, dst *net.TCPAddr) []byte {
 	return append(req, '\r', '\n')
 }
 
-func startEcho(t *testing.T) *net.TCPAddr {
+func startEcho(t testing.TB) *net.TCPAddr {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -238,7 +245,7 @@ func startEcho(t *testing.T) *net.TCPAddr {
 	return ln.Addr().(*net.TCPAddr)
 }
 
-func freePort(t *testing.T) int {
+func freePort(t testing.TB) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -248,7 +255,7 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-func writeServerCert(t *testing.T, dir string) (certFile, keyFile string) {
+func writeServerCert(t testing.TB, dir string) (certFile, keyFile string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

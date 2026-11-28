@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1254,6 +1255,7 @@ func (s *Service) pushReportAsync() {
 	status := monitor.Collect()
 	metrics := s.buildMetrics(status)
 	metrics["kernel_status"] = s.kernel.IsRunning()
+	s.addDeviceProofReport(metrics)
 
 	go func() {
 		defer s.pushActive.Store(false)
@@ -1287,6 +1289,7 @@ func (s *Service) pushReportSync() {
 	status := monitor.Collect()
 	metrics := s.buildMetrics(status)
 	metrics["kernel_status"] = s.kernel.IsRunning()
+	s.addDeviceProofReport(metrics)
 
 	if err := s.sink.Report(controlplane.ReportPayload{Traffic: traffic, Alive: aliveIPs, Online: online, CPU: status.CPU, Mem: [2]uint64{status.MemTotal, status.MemUsed}, Swap: [2]uint64{status.SwapTotal, status.SwapUsed}, Disk: [2]uint64{status.DiskTotal, status.DiskUsed}, Metrics: metrics}); err != nil {
 		nlog.Core().Warn("failed to push final report", "error", err)
@@ -1851,6 +1854,32 @@ func stringValue(v any) string {
 // local stats endpoint (sing-box only).
 type dialStatser interface {
 	DialStats() (total, fails uint64)
+}
+
+// unprovenDrainer is the kernel capability behind the device-proof report
+// (sing-box only).
+type unprovenDrainer interface {
+	DrainDeviceProofUnproven() map[int]singbox.UnprovenStat
+}
+
+// addDeviceProofReport attaches who connected without a handshake device
+// proof since the last report. Called only where a report is actually about
+// to be sent: the tally is drained, so building metrics for anything else
+// must not go through here.
+func (s *Service) addDeviceProofReport(metrics map[string]interface{}) {
+	d, ok := s.kernel.(unprovenDrainer)
+	if !ok {
+		return
+	}
+	stats := d.DrainDeviceProofUnproven()
+	if len(stats) == 0 {
+		return
+	}
+	users := make(map[string]singbox.UnprovenStat, len(stats))
+	for uid, st := range stats {
+		users[strconv.Itoa(uid)] = st
+	}
+	metrics["device_proof_unproven"] = users
 }
 
 type deviceRejecter interface {

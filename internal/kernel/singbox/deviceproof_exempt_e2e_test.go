@@ -237,3 +237,40 @@ func TestE2E_AnyTLS_Enforce_OnlyAllowlistedUserConnectsWithoutProof(t *testing.T
 		t.Fatal("a user NOT on the allowlist got through over AnyTLS without a proof")
 	}
 }
+
+// The panel needs to know who is connecting without a proof before anyone
+// switches a node to enforce. Report mode lets them through and counts them,
+// by user; the count is handed over once and then starts again.
+func TestE2E_Report_CountsWhoConnectedWithoutProof(t *testing.T) {
+	n := startExemptNode(t)
+	n.sync("report", true)
+	for i := 0; i < 3; i++ {
+		if !n.connectAs(t, plainUser) {
+			t.Fatal("report mode rejected a connection")
+		}
+	}
+	n.connectAs(t, exemptUser)
+
+	got := n.box.DrainDeviceProofUnproven()
+	st, ok := got[2]
+	if !ok || st.Count != 3 || st.Rejected || st.IP != "127.0.0.1" {
+		t.Fatalf("user 2: got %+v (present=%v), want 3 unrejected connections from 127.0.0.1", st, ok)
+	}
+	// Someone on the allowlist is expected to have no proof; listing them
+	// would bury the people who actually need to act.
+	if _, listed := got[1]; listed {
+		t.Fatal("an allowlisted user was reported as missing a proof")
+	}
+	if again := n.box.DrainDeviceProofUnproven(); again != nil {
+		t.Fatalf("the tally was not reset after being handed over: %+v", again)
+	}
+}
+
+func TestE2E_Enforce_CountsRejectedUsers(t *testing.T) {
+	n := startExemptNode(t)
+	n.sync("enforce", true)
+	n.connectAs(t, plainUser)
+	if st := n.box.DrainDeviceProofUnproven()[2]; st.Count != 1 || !st.Rejected {
+		t.Fatalf("got %+v, want one rejected connection", st)
+	}
+}

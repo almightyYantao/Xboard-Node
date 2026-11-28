@@ -42,7 +42,24 @@ type deviceProofState struct {
 
 	warnMu   sync.Mutex
 	lastWarn map[int]time.Time // user → last "connected without a proof" log
+
+	// unproven: per user, connections that arrived without a proof since the
+	// last report to the panel. This is what tells an operator who would be
+	// (or is being) cut off, without reading node logs.
+	unprovenMu sync.Mutex
+	unproven   map[int]*UnprovenStat
 }
+
+// UnprovenStat is one user's connections without a device proof since the
+// last report.
+type UnprovenStat struct {
+	Count    uint64 `json:"n"`
+	IP       string `json:"ip"`       // most recent source address
+	Rejected bool   `json:"rejected"` // false = report mode, it was let through
+}
+
+// maxUnprovenUsers bounds the table between two reports.
+const maxUnprovenUsers = 20_000
 
 func newDeviceProof(cfg config.DeviceProofConfig) *deviceProofState {
 	d := &deviceProofState{}
@@ -156,7 +173,46 @@ func (d *deviceProofState) gate(peer netip.AddrPort, userID int) bool {
 		return false
 	}
 	d.warnUnproven(userID, peer, mode)
+	d.countUnproven(userID, peer, mode == deviceproof.ModeEnforce)
 	return mode == deviceproof.ModeEnforce
+}
+
+func (d *deviceProofState) countUnproven(userID int, peer netip.AddrPort, rejected bool) {
+	d.unprovenMu.Lock()
+	defer d.unprovenMu.Unlock()
+	if d.unproven == nil {
+		d.unproven = make(map[int]*UnprovenStat)
+	}
+	st := d.unproven[userID]
+	if st == nil {
+		if len(d.unproven) >= maxUnprovenUsers {
+			return
+		}
+		st = &UnprovenStat{}
+		d.unproven[userID] = st
+	}
+	st.Count++
+	st.IP = peer.Addr().Unmap().String()
+	st.Rejected = rejected
+}
+
+// drainUnproven hands over what was counted since the last call and starts
+// a fresh tally. Nil when there is nothing to report.
+func (d *deviceProofState) drainUnproven() map[int]UnprovenStat {
+	if d == nil {
+		return nil
+	}
+	d.unprovenMu.Lock()
+	defer d.unprovenMu.Unlock()
+	if len(d.unproven) == 0 {
+		return nil
+	}
+	out := make(map[int]UnprovenStat, len(d.unproven))
+	for uid, st := range d.unproven {
+		out[uid] = *st
+	}
+	d.unproven = nil
+	return out
 }
 
 // warnUnproven names the user, which the handshake-time log cannot. In report

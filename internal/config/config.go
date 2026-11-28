@@ -143,6 +143,26 @@ type KernelConfig struct {
 	// customization of dns, outbounds, endpoints, route, experimental, etc.
 	// Compatible with V2bX OriginalPath format.
 	CustomConfig string `yaml:"custom_config"`
+
+	// DeviceProof makes clients prove, on every TLS connection, that they hold
+	// the device key registered for their session. sing-box kernel only.
+	DeviceProof DeviceProofConfig `yaml:"device_proof"`
+}
+
+// DeviceProofConfig configures the handshake device proof.
+//
+// PROTOTYPE: DevicesFile stands in for the panel pushing each session's
+// device public key along with the user list (requirement P-16).
+type DeviceProofConfig struct {
+	// Mode is "off" (default), "report" (verify and log, never reject) or
+	// "enforce" (reject connections without a valid proof).
+	Mode string `yaml:"mode"`
+	// NodeID is the identifier clients sign into each proof, so a proof made
+	// for one node cannot be shown to another.
+	NodeID string `yaml:"node_id"`
+	// DevicesFile is a JSON object mapping session id to the device public
+	// key (base64 of the SubjectPublicKeyInfo DER, ECDSA P-256).
+	DevicesFile string `yaml:"devices_file"`
 }
 
 type CertConfig struct {

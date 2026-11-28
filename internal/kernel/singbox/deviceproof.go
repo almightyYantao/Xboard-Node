@@ -1,0 +1,170 @@
+package singbox
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync/atomic"
+
+	sbtls "github.com/sagernet/sing-box/common/tls"
+	"github.com/sagernet/sing/service"
+
+	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/deviceproof"
+	"github.com/cedar2025/xboard-node/internal/model"
+	"github.com/cedar2025/xboard-node/internal/nlog"
+)
+
+// deviceProofState runs the handshake device proof for one kernel instance.
+//
+// The verifier is always installed, even when the feature is off: sing-box
+// reads the hook from the context the instance was built with, so a node that
+// started with the proof off could otherwise never have it turned on without
+// a full restart. In off mode the hook returns immediately.
+//
+// Mode, node id and the session → device key table normally come from the
+// panel (node config + user list) and are refreshed by sync. A device_proof
+// block in the node's own config file overrides the panel entirely; that is
+// for standalone nodes and local testing.
+type deviceProofState struct {
+	verifier *deviceproof.Verifier
+	local    bool
+	keys     atomic.Pointer[map[string]*ecdsa.PublicKey]
+}
+
+func newDeviceProof(cfg config.DeviceProofConfig) *deviceProofState {
+	d := &deviceProofState{}
+	empty := map[string]*ecdsa.PublicKey{}
+	d.keys.Store(&empty)
+	d.verifier = deviceproof.NewVerifier(deviceproof.ModeOff, "",
+		func(sid string) (*ecdsa.PublicKey, bool) {
+			pub, ok := (*d.keys.Load())[sid]
+			return pub, ok
+		},
+		func(f deviceproof.Failure) {
+			nlog.Core().Warn("device proof failed",
+				"step", f.Step, "session", f.SID, "source", f.Source, "error", f.Err)
+		})
+
+	mode, err := deviceproof.ParseMode(cfg.Mode)
+	if err != nil {
+		nlog.Core().Error("device proof: invalid mode in node config, ignoring the local block", "error", err)
+		return d
+	}
+	if mode == deviceproof.ModeOff {
+		return d
+	}
+
+	// Local override. An unreadable devices file fails closed: the verifier
+	// still runs with no registered devices, so in enforce mode every
+	// connection is rejected rather than silently let through.
+	d.local = true
+	devices, err := loadDeviceKeys(cfg.DevicesFile)
+	if err != nil {
+		nlog.Core().Error("device proof: cannot load devices file; no session will pass", "error", err)
+		devices = map[string]*ecdsa.PublicKey{}
+	}
+	d.keys.Store(&devices)
+	d.verifier.SetNodeID(cfg.NodeID)
+	d.verifier.SetMode(mode)
+	nlog.Core().Info("device proof enabled from node config", "mode", string(mode), "sessions", len(devices))
+	return d
+}
+
+// sync applies what the panel sent. Called whenever the node config or the
+// user list changes.
+func (d *deviceProofState) sync(nc *model.NodeSpec, users []model.UserSpec) {
+	if d == nil || d.local {
+		return
+	}
+	mode, nodeID := deviceproof.ModeOff, ""
+	if nc != nil && nc.DeviceProof != nil {
+		parsed, err := deviceproof.ParseMode(nc.DeviceProof.Mode)
+		if err != nil {
+			// Do not guess. Keep whatever was in force: dropping to off would
+			// silently disable the check, jumping to enforce could cut
+			// everyone off.
+			nlog.Core().Error("device proof: panel sent an unknown mode, keeping the current one", "error", err)
+			return
+		}
+		mode, nodeID = parsed, nc.DeviceProof.NodeID
+	}
+
+	keys := make(map[string]*ecdsa.PublicKey)
+	if mode != deviceproof.ModeOff {
+		for _, u := range users {
+			for _, k := range u.DeviceProofs {
+				pub, err := parseDeviceKey(k.PubKey)
+				if err != nil {
+					// One bad entry must not take the other sessions down
+					// with it; that session simply will not pass.
+					nlog.Core().Warn("device proof: skipping unusable device key", "session", k.SID, "error", err)
+					continue
+				}
+				keys[k.SID] = pub
+			}
+		}
+	}
+
+	// Keys first, then node id, then mode: when the proof is being switched
+	// on, the table is already in place by the time connections are checked.
+	d.keys.Store(&keys)
+	d.verifier.SetNodeID(nodeID)
+	if d.verifier.Mode() != mode {
+		nlog.Core().Info("device proof mode changed", "mode", string(mode), "sessions", len(keys))
+	}
+	d.verifier.SetMode(mode)
+}
+
+func parseDeviceKey(b64 string) (*ecdsa.PublicKey, error) {
+	der, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, err
+	}
+	pub, ok := parsed.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("not an ECDSA public key")
+	}
+	return pub, nil
+}
+
+// loadDeviceKeys reads the local devices file: {"<sid>": "<base64 SPKI>"}.
+func loadDeviceKeys(path string) (map[string]*ecdsa.PublicKey, error) {
+	if path == "" {
+		return nil, fmt.Errorf("device_proof.devices_file is not set")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var encoded map[string]string
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	keys := make(map[string]*ecdsa.PublicKey, len(encoded))
+	for sid, b64 := range encoded {
+		pub, err := parseDeviceKey(b64)
+		if err != nil {
+			return nil, fmt.Errorf("session %s: %w", sid, err)
+		}
+		keys[sid] = pub
+	}
+	return keys, nil
+}
+
+// withDeviceProof registers the verifier as sing-box's post-TLS-handshake
+// hook, so it runs before any proxy protocol reads from the connection.
+func (s *SingBox) withDeviceProof(ctx context.Context) context.Context {
+	if s.deviceProof == nil {
+		return ctx
+	}
+	return service.ContextWith[sbtls.ServerHandshakeHook](ctx, s.deviceProof.verifier)
+}

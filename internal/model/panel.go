@@ -126,7 +126,44 @@ func NodeSpecFromPanel(nc *panel.NodeConfig) *NodeSpec {
 		AcceptProxyProtocol: nc.AcceptProxyProtocol,
 		AutoThrottle:        autoThrottleFromPanel(nc.AutoThrottle),
 		ACL:                 aclFromPanel(nc.ACL),
+		DeviceProof:         deviceProofFromPanel(nc.DeviceProof),
 	}
+}
+
+func deviceProofFromPanel(d *panel.DeviceProofConfig) *DeviceProofSpec {
+	if d == nil {
+		return nil
+	}
+	return &DeviceProofSpec{Mode: d.Mode, NodeID: d.NodeID}
+}
+
+func deviceProofToPanel(d *DeviceProofSpec) *panel.DeviceProofConfig {
+	if d == nil {
+		return nil
+	}
+	return &panel.DeviceProofConfig{Mode: d.Mode, NodeID: d.NodeID}
+}
+
+func deviceProofKeysFromPanel(keys []panel.DeviceProofKey) []DeviceProofKey {
+	if keys == nil {
+		return nil
+	}
+	out := make([]DeviceProofKey, len(keys))
+	for i, k := range keys {
+		out[i] = DeviceProofKey{SID: k.SID, PubKey: k.PubKey}
+	}
+	return out
+}
+
+func deviceProofKeysToPanel(keys []DeviceProofKey) []panel.DeviceProofKey {
+	if keys == nil {
+		return nil
+	}
+	out := make([]panel.DeviceProofKey, len(keys))
+	for i, k := range keys {
+		out[i] = panel.DeviceProofKey{SID: k.SID, PubKey: k.PubKey}
+	}
+	return out
 }
 
 func aclFromPanel(a *panel.ACLConfig) *ACLConfig {
@@ -244,11 +281,12 @@ func UserSpecsFromPanel(users []panel.User) []UserSpec {
 	out := make([]UserSpec, 0, len(users))
 	for _, user := range users {
 		out = append(out, UserSpec{
-			ID:          user.ID,
-			UUID:        user.UUID,
-			SpeedLimit:  user.SpeedLimit,
-			DeviceLimit: user.DeviceLimit,
-			ACLGroups:   cloneStringSlice(user.ACLGroups),
+			ID:           user.ID,
+			UUID:         user.UUID,
+			SpeedLimit:   user.SpeedLimit,
+			DeviceLimit:  user.DeviceLimit,
+			ACLGroups:    cloneStringSlice(user.ACLGroups),
+			DeviceProofs: deviceProofKeysFromPanel(user.DeviceProofs),
 		})
 	}
 	return out
@@ -375,6 +413,7 @@ func (n *NodeSpec) ToPanel() *panel.NodeConfig {
 		AcceptProxyProtocol: n.AcceptProxyProtocol,
 		AutoThrottle:        autoThrottleToPanel(n.AutoThrottle),
 		ACL:                 aclToPanel(n.ACL),
+		DeviceProof:         deviceProofToPanel(n.DeviceProof),
 	}
 }
 
@@ -385,11 +424,12 @@ func UserSpecsToPanel(users []UserSpec) []panel.User {
 	out := make([]panel.User, 0, len(users))
 	for _, user := range users {
 		out = append(out, panel.User{
-			ID:          user.ID,
-			UUID:        user.UUID,
-			SpeedLimit:  user.SpeedLimit,
-			DeviceLimit: user.DeviceLimit,
-			ACLGroups:   cloneStringSlice(user.ACLGroups),
+			ID:           user.ID,
+			UUID:         user.UUID,
+			SpeedLimit:   user.SpeedLimit,
+			DeviceLimit:  user.DeviceLimit,
+			ACLGroups:    cloneStringSlice(user.ACLGroups),
+			DeviceProofs: deviceProofKeysToPanel(user.DeviceProofs),
 		})
 	}
 	return out

@@ -83,6 +83,15 @@ type Sink interface {
 	SupportsDeviceReports() bool
 }
 
+// EventWatcher is implemented by control planes that can deliver the panel's
+// "something changed, pull now" signals. Optional: a control plane without it
+// simply relies on polling.
+type EventWatcher interface {
+	// WatchEvents blocks, calling onEvent for every signal, until the stream
+	// ends or ctx is cancelled. The caller reconnects.
+	WatchEvents(ctx context.Context, onEvent func(kind string)) error
+}
+
 type ControlPlane interface {
 	Source
 	Sink

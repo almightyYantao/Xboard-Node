@@ -190,3 +190,8 @@ func (p *panelPushClient) IsConnected() bool       { return p.inner.IsConnected(
 func (p *panelPushClient) SendDeviceReport(devices map[int][]string) {
 	p.inner.SendDeviceReport(devices)
 }
+
+// WatchEvents implements EventWatcher.
+func (p *PanelControlPlane) WatchEvents(ctx context.Context, onEvent func(kind string)) error {
+	return p.client.WatchEvents(ctx, onEvent)
+}

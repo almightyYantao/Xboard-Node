@@ -58,6 +58,10 @@ type SingBox struct {
 	// Set once by SetDeviceLimitFunc and forwarded to every new ConnTracker.
 	deviceLimitFunc func(string) (int, bool)
 
+	// deviceProof checks the handshake device proof on every TLS connection.
+	// Kept across restarts so its replay cache survives a reload.
+	deviceProof *deviceProofState
+
 	// aclFunc resolves a user UUID to their destination policy.
 	// Set once by SetACLFunc and forwarded to every new ConnTracker.
 	aclFunc func(string) *acl.Policy
@@ -116,7 +120,7 @@ func (s *SingBox) ACLDenials() uint64 {
 }
 
 func New(cfg config.KernelConfig) *SingBox {
-	return &SingBox{cfg: cfg}
+	return &SingBox{cfg: cfg, deviceProof: newDeviceProof(cfg.DeviceProof)}
 }
 
 var _ kernel.Kernel = (*SingBox)(nil)
@@ -154,7 +158,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	nlog.Core().Debug("sing-box config generated", "len", len(data))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ctx = boxContext(ctx)
+	ctx = s.withDeviceProof(boxContext(ctx))
 
 	opts, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, data)
 	if err != nil {
@@ -190,6 +194,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 	s.users = users
 	s.nodeConfig = nodeConfig
 	s.tls = tls
+	s.deviceProof.sync(nodeConfig, users)
 
 	// Fresh tracker on full restart.
 	s.connTracker = NewConnTracker(0)
@@ -367,6 +372,7 @@ func (s *SingBox) Reload(nodeConfig *model.NodeSpec, users []model.UserSpec, tls
 	s.users = users
 	s.nodeConfig = nodeConfig
 	s.tls = tls
+	s.deviceProof.sync(nodeConfig, users)
 	return nil
 }
 
@@ -521,6 +527,7 @@ func (s *SingBox) AddUsers(users []model.UserSpec) (int, error) {
 		return 0, err
 	}
 	s.users = merged
+	s.deviceProof.sync(s.nodeConfig, s.users)
 	return len(toAdd), nil
 }
 
@@ -555,6 +562,7 @@ func (s *SingBox) RemoveUsers(users []model.UserSpec) (int, error) {
 		return 0, err
 	}
 	s.users = kept
+	s.deviceProof.sync(s.nodeConfig, s.users)
 	return removed, nil
 }
 
@@ -576,6 +584,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 			s.connTracker.SetUserMap(buildUserMap(users))
 		}
 		s.users = users
+		s.deviceProof.sync(s.nodeConfig, s.users)
 		return 0, 0, nil
 	}
 
@@ -583,6 +592,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 		return 0, 0, err
 	}
 	s.users = users
+	s.deviceProof.sync(s.nodeConfig, s.users)
 	return
 }
 

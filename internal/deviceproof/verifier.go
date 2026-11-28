@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,15 +81,26 @@ type Verifier struct {
 
 	mu     sync.Mutex
 	nonces map[[nonceLen]byte]int64 // nonce → handshake ts
+
+	// deferMissing: in enforce mode, let a connection without a proof through
+	// to the proxy protocol instead of rejecting it at the handshake. Set
+	// when some users are exempt: who the connection belongs to is only
+	// known after the protocol has authenticated it, so the caller must then
+	// ask Unproven and reject everyone who is not exempt.
+	deferMissing atomic.Bool
+
+	unprovenMu sync.Mutex
+	unproven   map[netip.AddrPort]int // live connections that sent no proof, by peer address
 }
 
 // NewVerifier builds a verifier. onFail may be nil.
 func NewVerifier(mode Mode, nodeID string, lookup DeviceLookup, onFail func(Failure)) *Verifier {
 	v := &Verifier{
-		lookup: lookup,
-		onFail: onFail,
-		now:    time.Now,
-		nonces: make(map[[nonceLen]byte]int64),
+		lookup:   lookup,
+		onFail:   onFail,
+		now:      time.Now,
+		nonces:   make(map[[nonceLen]byte]int64),
+		unproven: make(map[netip.AddrPort]int),
 	}
 	v.mode.Store(mode)
 	v.nodeID.Store(nodeID)
@@ -102,6 +115,47 @@ func (v *Verifier) SetMode(m Mode) { v.mode.Store(m) }
 
 // Mode returns the current rollout stage.
 func (v *Verifier) Mode() Mode { return v.mode.Load().(Mode) }
+
+// SetDeferMissing chooses what enforce mode does with a connection that sent
+// no proof: false rejects it at the handshake, true lets it through and
+// leaves the decision to the caller (see Unproven).
+func (v *Verifier) SetDeferMissing(on bool) { v.deferMissing.Store(on) }
+
+// Unproven reports whether a live connection from this peer address was let
+// through without a proof. The caller checks it once the proxy protocol has
+// identified the user.
+func (v *Verifier) Unproven(peer netip.AddrPort) bool {
+	v.unprovenMu.Lock()
+	defer v.unprovenMu.Unlock()
+	return v.unproven[normalizePeer(peer)] > 0
+}
+
+func normalizePeer(p netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(p.Addr().Unmap().WithZone(""), p.Port())
+}
+
+func peerOf(conn net.Conn) (netip.AddrPort, bool) {
+	switch a := conn.RemoteAddr().(type) {
+	case *net.TCPAddr:
+		if ap := a.AddrPort(); ap.IsValid() {
+			return normalizePeer(ap), true
+		}
+	case nil:
+		return netip.AddrPort{}, false
+	default:
+		if ap, err := netip.ParseAddrPort(a.String()); err == nil {
+			return normalizePeer(ap), true
+		}
+	}
+	return netip.AddrPort{}, false
+}
+
+// UnprovenCount is the number of peer addresses currently remembered.
+func (v *Verifier) UnprovenCount() int {
+	v.unprovenMu.Lock()
+	defer v.unprovenMu.Unlock()
+	return len(v.unproven)
+}
 
 // AfterServerHandshake is called by sing-box once the TLS handshake is done.
 func (v *Verifier) AfterServerHandshake(ctx context.Context, conn aTLS.Conn) (aTLS.Conn, error) {
@@ -118,12 +172,40 @@ func (v *Verifier) AfterServerHandshake(ctx context.Context, conn aTLS.Conn) (aT
 		return nil, v.fail(conn, Failure{Step: StepMissing, Err: err})
 	}
 	if string(magic) != Magic {
-		err := v.fail(conn, Failure{Step: StepMissing, Err: errors.New("no device proof")})
-		if mode == ModeEnforce {
-			return nil, err
+		missing := Failure{Step: StepMissing, Err: errors.New("no device proof")}
+		if mode == ModeEnforce && !v.deferMissing.Load() {
+			return nil, v.fail(conn, missing)
 		}
-		// Report mode: these bytes belong to the proxy protocol, hand them back.
-		return &replayConn{Conn: conn, pending: magic}, nil
+		// From here the connection goes on to the proxy protocol without a
+		// proof: always in report mode, and in enforce mode when some users
+		// are exempt. It is remembered by peer address so that the caller
+		// can decide once it knows whose connection this is.
+		peer, ok := peerOf(conn)
+		if !ok {
+			if mode == ModeEnforce {
+				// Cannot be matched to a user later, so it could never be
+				// rejected: refuse now rather than let it through unchecked.
+				return nil, v.fail(conn, Failure{Step: StepInternal, Err: errors.New("peer address unavailable")})
+			}
+			_ = v.fail(conn, missing)
+			return &replayConn{Conn: conn, pending: magic}, nil
+		}
+		if mode == ModeReport {
+			_ = v.fail(conn, missing)
+		}
+		v.unprovenMu.Lock()
+		v.unproven[peer]++
+		v.unprovenMu.Unlock()
+		// These bytes belong to the proxy protocol, hand them back.
+		return &replayConn{Conn: conn, pending: magic, onClose: func() {
+			v.unprovenMu.Lock()
+			if v.unproven[peer] <= 1 {
+				delete(v.unproven, peer)
+			} else {
+				v.unproven[peer]--
+			}
+			v.unprovenMu.Unlock()
+		}}, nil
 	}
 
 	if failure := v.verify(conn); failure != nil {
@@ -243,6 +325,16 @@ func (v *Verifier) rememberNonce(nonce [nonceLen]byte, ts int64, now time.Time) 
 type replayConn struct {
 	aTLS.Conn
 	pending []byte
+
+	onClose   func()
+	closeOnce sync.Once
+}
+
+func (c *replayConn) Close() error {
+	if c.onClose != nil {
+		c.closeOnce.Do(c.onClose)
+	}
+	return c.Conn.Close()
 }
 
 func (c *replayConn) Read(p []byte) (int, error) {

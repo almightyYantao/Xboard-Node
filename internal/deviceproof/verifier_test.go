@@ -71,6 +71,9 @@ func newFixture(t *testing.T, mode Mode) *fixture {
 				if err != nil {
 					return
 				}
+				// Close what the hook returned, as sing-box does: it may be
+				// a wrapper with its own bookkeeping.
+				defer next.Close()
 				io.Copy(next, next)
 			}(c.(*tls.Conn))
 		}
@@ -266,3 +269,55 @@ func TestOffModeDoesNotTouchTheConnection(t *testing.T) {
 }
 
 var _ net.Conn = (*replayConn)(nil)
+
+// Exempt users (third-party-client allowlist) can only be told apart after
+// the proxy protocol has authenticated them, so enforce mode has to let a
+// connection without a proof through and remember it for the caller.
+func TestEnforceWithDeferMissingLetsNoProofThroughAndRemembersIt(t *testing.T) {
+	f := newFixture(t, ModeEnforce)
+	f.verifier.SetDeferMissing(true)
+	c := f.dial()
+	if !echoes(c, nil) {
+		t.Fatal("deferred connection was dropped or its first bytes were lost")
+	}
+	peer := c.LocalAddr().(*net.TCPAddr).AddrPort()
+	if !f.verifier.Unproven(peer) {
+		t.Fatal("a connection without a proof was let through but not remembered")
+	}
+	// Nothing is reported here: the caller reports it with the user's name.
+	f.wantNoFailure()
+
+	c.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for f.verifier.Unproven(peer) {
+		if time.Now().After(deadline) {
+			t.Fatal("a closed connection is still remembered; the table would grow forever")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestProvenConnectionIsNotRememberedAsUnproven(t *testing.T) {
+	f := newFixture(t, ModeEnforce)
+	f.verifier.SetDeferMissing(true)
+	c := f.dial()
+	if !echoes(c, f.preambleFor(c, f.device, "sess-1", 0, 10*time.Minute)) {
+		t.Fatal("valid proof was rejected")
+	}
+	if f.verifier.Unproven(c.LocalAddr().(*net.TCPAddr).AddrPort()) {
+		t.Fatal("a connection with a valid proof is marked as unproven")
+	}
+}
+
+// A bad proof is not "no proof": deferring is for clients that cannot send
+// one, not a way around a failed check.
+func TestDeferMissingDoesNotExcuseABadProof(t *testing.T) {
+	f := newFixture(t, ModeEnforce)
+	f.verifier.SetDeferMissing(true)
+	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	c := f.dial()
+	if echoes(c, f.preambleFor(c, other, "sess-1", 0, 10*time.Minute)) {
+		t.Fatal("a proof signed by the wrong device was accepted")
+	}
+	f.wantFailure(StepDevice)
+}

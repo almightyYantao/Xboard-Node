@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	sbtls "github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing/service"
@@ -34,12 +37,20 @@ type deviceProofState struct {
 	verifier *deviceproof.Verifier
 	local    bool
 	keys     atomic.Pointer[map[string]*ecdsa.PublicKey]
+	// exempt: users the panel allows to connect without a proof.
+	exempt atomic.Pointer[map[int]struct{}]
+
+	warnMu   sync.Mutex
+	lastWarn map[int]time.Time // user → last "connected without a proof" log
 }
 
 func newDeviceProof(cfg config.DeviceProofConfig) *deviceProofState {
 	d := &deviceProofState{}
 	empty := map[string]*ecdsa.PublicKey{}
 	d.keys.Store(&empty)
+	noExempt := map[int]struct{}{}
+	d.exempt.Store(&noExempt)
+	d.lastWarn = make(map[int]time.Time)
 	d.verifier = deviceproof.NewVerifier(deviceproof.ModeOff, "",
 		func(sid string) (*ecdsa.PublicKey, bool) {
 			pub, ok := (*d.keys.Load())[sid]
@@ -95,8 +106,12 @@ func (d *deviceProofState) sync(nc *model.NodeSpec, users []model.UserSpec) {
 	}
 
 	keys := make(map[string]*ecdsa.PublicKey)
+	exempt := make(map[int]struct{})
 	if mode != deviceproof.ModeOff {
 		for _, u := range users {
+			if u.DeviceProofExempt {
+				exempt[u.ID] = struct{}{}
+			}
 			for _, k := range u.DeviceProofs {
 				pub, err := parseDeviceKey(k.PubKey)
 				if err != nil {
@@ -113,11 +128,55 @@ func (d *deviceProofState) sync(nc *model.NodeSpec, users []model.UserSpec) {
 	// Keys first, then node id, then mode: when the proof is being switched
 	// on, the table is already in place by the time connections are checked.
 	d.keys.Store(&keys)
+	d.exempt.Store(&exempt)
+	// With nobody exempt, a connection without a proof is rejected at the
+	// handshake, before the proxy protocol reads a byte. With exempt users
+	// it has to get as far as authentication to learn whose it is; gate
+	// rejects the rest there.
+	d.verifier.SetDeferMissing(len(exempt) > 0)
 	d.verifier.SetNodeID(nodeID)
 	if d.verifier.Mode() != mode {
-		nlog.Core().Info("device proof mode changed", "mode", string(mode), "sessions", len(keys))
+		nlog.Core().Info("device proof mode changed", "mode", string(mode), "sessions", len(keys), "exempt_users", len(exempt))
 	}
 	d.verifier.SetMode(mode)
+}
+
+// gate is asked for every routed connection, once the proxy protocol has
+// identified the user. It reports whether the connection must be closed: it
+// arrived without a device proof and the user is not on the allowlist.
+func (d *deviceProofState) gate(peer netip.AddrPort, userID int) bool {
+	if d == nil {
+		return false
+	}
+	mode := d.verifier.Mode()
+	if mode == deviceproof.ModeOff || !d.verifier.Unproven(peer) {
+		return false
+	}
+	if _, ok := (*d.exempt.Load())[userID]; ok {
+		return false
+	}
+	d.warnUnproven(userID, peer, mode)
+	return mode == deviceproof.ModeEnforce
+}
+
+// warnUnproven names the user, which the handshake-time log cannot. In report
+// mode this is the list of people who would be cut off by enforce. At most
+// one line per user a minute: it fires for every connection they open.
+func (d *deviceProofState) warnUnproven(userID int, peer netip.AddrPort, mode deviceproof.Mode) {
+	now := time.Now()
+	d.warnMu.Lock()
+	if last, ok := d.lastWarn[userID]; ok && now.Sub(last) < time.Minute {
+		d.warnMu.Unlock()
+		return
+	}
+	if len(d.lastWarn) > 10_000 {
+		d.lastWarn = make(map[int]time.Time)
+	}
+	d.lastWarn[userID] = now
+	d.warnMu.Unlock()
+	nlog.Core().Warn("device proof: user connected without a proof",
+		"user_id", userID, "source", peer.Addr().String(),
+		"rejected", mode == deviceproof.ModeEnforce)
 }
 
 func parseDeviceKey(b64 string) (*ecdsa.PublicKey, error) {

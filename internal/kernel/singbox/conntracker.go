@@ -153,6 +153,9 @@ type ConnTracker struct {
 	// deviceLimitFunc resolves a user UUID to their device limit.
 	deviceLimitFunc atomic.Pointer[func(uuid string) (int, bool)]
 
+	// proofGate decides whether a connection that sent no handshake device
+	// proof may go on, now that its user is known.
+	proofGate atomic.Pointer[func(peer netip.AddrPort, userID int) bool]
 	// aclFunc resolves a user UUID to their destination policy.
 	aclFunc    atomic.Pointer[func(uuid string) *acl.Policy]
 	aclDenials atomic.Uint64
@@ -353,6 +356,25 @@ func (t *ConnTracker) SetDeviceLimitFunc(fn func(uuid string) (int, bool)) {
 	t.deviceLimitFunc.Store(&fn)
 }
 
+// SetProofGate configures the handshake-device-proof check for connections
+// that arrived without a proof. fn reports whether to close the connection.
+func (t *ConnTracker) SetProofGate(fn func(peer netip.AddrPort, userID int) bool) {
+	if fn == nil {
+		t.proofGate.Store(nil)
+		return
+	}
+	t.proofGate.Store(&fn)
+}
+
+// proofRejects reports whether the device-proof gate refuses this connection.
+func (t *ConnTracker) proofRejects(metadata adapter.InboundContext, userID int) bool {
+	gate := t.proofGate.Load()
+	if gate == nil {
+		return false
+	}
+	return (*gate)(metadata.Source.AddrPort(), userID)
+}
+
 // SetACLFunc configures the per-user destination policy lookup. Passing nil
 // disables ACL checks.
 func (t *ConnTracker) SetACLFunc(fn func(uuid string) *acl.Policy) {
@@ -508,6 +530,13 @@ func (t *ConnTracker) RoutedConnection(
 	us := t.users[uid]
 	t.usersMu.RUnlock()
 
+	// Device proof before anything else: a connection that should not be
+	// here at all must not show up in ACL denials or take a device slot.
+	if t.proofRejects(metadata, uid) {
+		conn.Close()
+		return conn
+	}
+
 	// ACL first: a forbidden destination should not burn a device slot.
 	reject, dialOnly := t.aclRejects(uuid, uid, sourceIP, metadata, false)
 	if reject {
@@ -580,6 +609,13 @@ func (t *ConnTracker) RoutedPacketConnection(
 	uid := t.uuidMap[uuid]
 	us := t.users[uid]
 	t.usersMu.RUnlock()
+
+	// Device proof before anything else: a connection that should not be
+	// here at all must not show up in ACL denials or take a device slot.
+	if t.proofRejects(metadata, uid) {
+		conn.Close()
+		return conn
+	}
 
 	// ACL first: a forbidden destination should not burn a device slot.
 	reject, dialOnly := t.aclRejects(uuid, uid, sourceIP, metadata, true)

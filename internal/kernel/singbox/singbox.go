@@ -209,6 +209,7 @@ func (s *SingBox) Start(nodeConfig *model.NodeSpec, users []model.UserSpec, tls 
 		s.connTracker.SetACLFunc(s.aclFunc)
 	}
 	s.connTracker.SetAccessLogEnabled(s.accessLogEnabled)
+	s.connTracker.SetProofGate(s.deviceProof.gate)
 
 	s.trackerRegistered = false
 	s.registerTracker(ctx)

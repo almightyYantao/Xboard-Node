@@ -345,6 +345,9 @@ type User struct {
 	// public key its handshake device proof must verify under. Sent only when
 	// the node's device-proof mode is not off.
 	DeviceProofs []DeviceProofKey `json:"device_proofs,omitempty"`
+	// DeviceProofExempt marks a user the panel allows to connect without a
+	// handshake device proof (the third-party-client allowlist).
+	DeviceProofExempt bool `json:"device_proof_exempt,omitempty"`
 }
 
 // DeviceProofKey ties one client session to its enrolled device key.

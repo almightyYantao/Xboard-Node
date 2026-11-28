@@ -1693,6 +1693,11 @@ func computeUserHash(users []model.UserSpec) string {
 			io.WriteString(h, "\x00")
 			io.WriteString(h, k.PubKey)
 		}
+		// Being put on or taken off the no-proof allowlist changes who the
+		// node lets through, and nothing else about the user.
+		if u.DeviceProofExempt {
+			io.WriteString(h, "\x02")
+		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }

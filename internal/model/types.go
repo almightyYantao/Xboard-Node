@@ -130,6 +130,9 @@ type UserSpec struct {
 	// DeviceProofs are the device keys enrolled for this user's live
 	// sessions; a handshake device proof must verify under one of them.
 	DeviceProofs []DeviceProofKey
+	// DeviceProofExempt lets this user connect without a handshake device
+	// proof even when the node enforces it.
+	DeviceProofExempt bool
 }
 
 // DeviceProofKey ties one client session to its enrolled device key.

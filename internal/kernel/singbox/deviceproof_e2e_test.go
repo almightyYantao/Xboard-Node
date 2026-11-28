@@ -43,6 +43,11 @@ const (
 	e2eSession  = "sess-e2e"
 )
 
+// e2eProtocol is the inbound the e2e node runs. Trojan by default because the
+// tests speak it by hand; the chain harness switches to anytls, which is what
+// production nodes run, and lets a real client binary do the talking.
+var e2eProtocol = "trojan"
+
 // e2ePortOverride pins the listen port; the chain harness sets it so an
 // external client binary can be pointed at the node.
 var e2ePortOverride int
@@ -93,12 +98,12 @@ func startE2ENode(t testing.TB, mode string) *e2eNode {
 	raw := fmt.Sprintf(`{
 	  "log": {"disabled": true},
 	  "inbounds": [{
-	    "type": "trojan", "tag": "in", "listen": "127.0.0.1", "listen_port": %d,
+	    "type": %q, "tag": "in", "listen": "127.0.0.1", "listen_port": %d,
 	    "users": [{"name": "u", "password": %q}],
 	    "tls": {"enabled": true, "certificate_path": %q, "key_path": %q}
 	  }],
 	  "outbounds": [{"type": "direct", "tag": "direct"}]
-	}`, port, e2ePassword, certFile, keyFile)
+	}`, e2eProtocol, port, e2ePassword, certFile, keyFile)
 	opts, err := singJSON.UnmarshalExtendedContext[option.Options](ctx, []byte(raw))
 	if err != nil {
 		t.Fatalf("parse options: %v", err)

@@ -18,7 +18,7 @@ import (
 // TestChainHarness is not a test: it stands up what an external client
 // binary (the mihomo kernel) needs to be measured against, then waits.
 //
-//	LBDP_CHAIN=<seconds> go test ./internal/kernel/singbox -run TestChainHarness -timeout 0
+//	LBDP_CHAIN=<seconds> LBDP_PROTO=anytls go test ./internal/kernel/singbox -run TestChainHarness -timeout 0
 //
 // It starts:
 //   - a node with the device proof off on :24501, one enforcing it on :24502
@@ -31,6 +31,12 @@ func TestChainHarness(t *testing.T) {
 	secs, _ := strconv.Atoi(os.Getenv("LBDP_CHAIN"))
 	if secs <= 0 {
 		t.Skip("set LBDP_CHAIN=<seconds> to run the chain harness")
+	}
+
+	// LBDP_PROTO picks the inbound protocol; production nodes are anytls.
+	if proto := os.Getenv("LBDP_PROTO"); proto != "" {
+		e2eProtocol = proto
+		defer func() { e2eProtocol = "trojan" }()
 	}
 
 	e2ePortOverride = 24501

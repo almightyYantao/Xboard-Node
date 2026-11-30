@@ -16,6 +16,12 @@ type Limiter struct {
 	// kernel gate-keeping hot path (called per new connection).
 	uuidDeviceLimit map[string]int
 
+	// uuidToID maps every credential to its user. A user can have several
+	// credentials at once (one entry per credential in the panel's list, all
+	// with the same ID), so this is built from the full list, not from
+	// `users`, which keeps one entry per ID.
+	uuidToID map[string]int
+
 	deviceLimitEvents atomic.Uint64
 }
 
@@ -23,6 +29,7 @@ func New() *Limiter {
 	return &Limiter{
 		users:           make(map[int]model.UserSpec),
 		uuidDeviceLimit: make(map[string]int),
+		uuidToID:        make(map[string]int),
 	}
 }
 
@@ -47,16 +54,35 @@ func (l *Limiter) UpdateUsers(users []model.UserSpec) []int {
 
 	l.users = newUsers
 
-	// Rebuild UUID→device-limit index for O(1) lookups.
-	idx := make(map[string]int, len(newUsers))
-	for _, u := range newUsers {
+	// Rebuild the per-credential indexes from the full list. Going through
+	// newUsers would keep only one credential per user, and connections made
+	// with any of the others would find no device limit and no speed limit.
+	idx := make(map[string]int, len(users))
+	ids := make(map[string]int, len(users))
+	for _, u := range users {
+		if u.UUID == "" {
+			continue
+		}
+		ids[u.UUID] = u.ID
 		if u.DeviceLimit > 0 {
 			idx[u.UUID] = u.DeviceLimit
 		}
 	}
 	l.uuidDeviceLimit = idx
+	l.uuidToID = ids
 
 	return removed
+}
+
+// credentialOwners returns a copy of the credential → user index.
+func (l *Limiter) credentialOwners() map[string]int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make(map[string]int, len(l.uuidToID))
+	for k, v := range l.uuidToID {
+		out[k] = v
+	}
+	return out
 }
 
 // LimiterMetrics holds aggregated limiter statistics.

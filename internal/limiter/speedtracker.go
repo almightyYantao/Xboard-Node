@@ -57,19 +57,18 @@ func (t *SpeedTracker) UpdateBuckets() {
 		currentUsers = append(currentUsers, u)
 	}
 	t.limiter.mu.RUnlock()
+	// Every credential of every user, not just one per user: the bucket is
+	// per user, and each of their credentials has to find it.
+	newUUIDMap := t.limiter.credentialOwners()
 
 	func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 
-		newUUIDMap := make(map[string]int, len(currentUsers))
 		activeIDs := make(map[int]struct{}, len(currentUsers))
 
 		for _, user := range currentUsers {
 			activeIDs[user.ID] = struct{}{}
-			if user.UUID != "" {
-				newUUIDMap[user.UUID] = user.ID
-			}
 
 			// Leave penalized users' buckets alone — a routine user-sync must
 			// not lift an active auto-throttle penalty.

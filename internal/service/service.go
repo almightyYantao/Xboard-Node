@@ -1665,7 +1665,13 @@ func computeConfigHash(cfg *model.NodeSpec) string {
 func computeUserHash(users []model.UserSpec) string {
 	sorted := make([]model.UserSpec, len(users))
 	copy(sorted, users)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	// By (ID, UUID): several entries can share an ID (one per credential).
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].ID != sorted[j].ID {
+			return sorted[i].ID < sorted[j].ID
+		}
+		return sorted[i].UUID < sorted[j].UUID
+	})
 
 	h := sha256.New()
 	var buf [8]byte

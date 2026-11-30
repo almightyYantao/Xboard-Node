@@ -442,6 +442,14 @@ func runUpgrade(args []string) error {
 	binaryURL := resolveDownloadURL(fmt.Sprintf("xboard-node-linux-%s", arch), version)
 	cliURL := resolveDownloadURL(fmt.Sprintf("xbctl-linux-%s", arch), version)
 
+	roots, sigMode, err := upgradeSigning()
+	if err != nil {
+		return fmt.Errorf("signing roots: %w", err)
+	}
+	if sigMode == signatureOff {
+		fmt.Println("Note: no signing roots configured, release signatures are not checked")
+	}
+
 	fmt.Printf("Downloading %s...\n", binaryURL)
 	if err := downloadFile(binaryURL, newBinary); err != nil {
 		return fmt.Errorf("download binary: %w", err)
@@ -451,6 +459,14 @@ func runUpgrade(args []string) error {
 	if err := downloadFile(cliURL, newCLI); err != nil {
 		os.Remove(newBinary)
 		return fmt.Errorf("download xbctl: %w", err)
+	}
+
+	// Before anything below makes these files executable or runs them.
+	if err := verifyDownload(newBinary, binaryURL, roots, sigMode); err != nil {
+		return cleanupFiles(newBinary, newCLI, err)
+	}
+	if err := verifyDownload(newCLI, cliURL, roots, sigMode); err != nil {
+		return cleanupFiles(newBinary, newCLI, err)
 	}
 
 	if err := os.Chmod(newBinary, 0o755); err != nil {

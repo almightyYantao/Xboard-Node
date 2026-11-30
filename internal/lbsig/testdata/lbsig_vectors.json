@@ -1,0 +1,58 @@
+{
+  "_comment": "由 backend/tests/test_lbsig.py 生成，Dart 和 Go 的验签实现用它对齐",
+  "body_b64": "6K6i6ZiF5q2j5paHIC8gc3Vic2NyaXB0aW9uIGJvZHkK",
+  "invalid": [
+    {
+      "envelope": "LBSIG1.on-1.1800000000.1800000060.oTrt7kGf-KVxNVQDTmp_CnAoM-I8OoK6pkKyLjC1YOtRVTcf5J0a5OpID7CHJZ7SQsE9-FYsn9LZSrrS1hymCw",
+      "name": "wrong-purpose",
+      "purpose": "app-config",
+      "reason": "signature"
+    },
+    {
+      "envelope": "LBSIG1.on-1.1800000000.1799999999.BIUfeavio5RTNh412U2uEow8s_uffF4WWDYv7k0VpG9mO9F9wMu-woFcHBLAJDtij8OB4UJ4wn6ZpxxMbfdZDg",
+      "name": "expired",
+      "purpose": "subscription",
+      "reason": "expired"
+    },
+    {
+      "envelope": "LBSIG1.on-1.1800000000.1800000060.UOOGklJ1ptuOYdqZ5eE2celuQPfipPzon_TY1QJ6DryOtmmJtymuVOcWhb0axViNzVHk-IEL6Ww4UBVtb22mBw",
+      "name": "wrong-signer",
+      "purpose": "subscription",
+      "reason": "signature"
+    },
+    {
+      "envelope": "LBSIG1.on-9.1800000000.1800000060.79DEscwAXqavgdCEQ3dGSrM3mC7Aki0EhFDZZSmbXRZGVcTFWHBzgh6PfRMDPLWeSy_TKqhV_MaeuU9w00qpBA",
+      "name": "unknown-key",
+      "purpose": "subscription",
+      "reason": "unknown-key"
+    },
+    {
+      "envelope": "LBSIG1.on-1.1800000000.1800000060.eaBygXxdHVlGUYQtZ_aN_NjjY-XA9uA3ITMA4MHTUtLbHCR2kzBfHdFj_kPjhPJWenIkA56K0ONrCv9NDzYmCA",
+      "name": "purpose-not-granted",
+      "purpose": "commands",
+      "reason": "purpose"
+    }
+  ],
+  "key_list": {
+    "payload": "eyJrZXlzIjpbeyJhbGciOiJlZDI1NTE5IiwiZXhwIjoxODAwMDAwMTAwLCJraWQiOiJvbi0xIiwibmJmIjoxNzk5OTk5OTAwLCJwdWIiOiJnVGwzRHFoOUYxOVdvMVJtdzB4K3pNdU5pcEcwN2plaVhmWVBXNC9KczVRPSIsInB1cnBvc2VzIjpbInN1YnNjcmlwdGlvbiIsImFwcC1jb25maWciXX1dLCJyZXZva2VkIjpbXSwic2VyaWFsIjo3fQ",
+    "root_kid": "root-a",
+    "sig": "rj56a191oCtWhoigAEUZSL2M1u9F0QV7B9P-gj-KOlck80ok2Ukx5OCpiPSu2in3KHz11sm0mt_1c6rThopXBA"
+  },
+  "key_list_revoking_on_1": {
+    "payload": "eyJrZXlzIjpbeyJhbGciOiJlZDI1NTE5IiwiZXhwIjoxODAwMDAwMTAwLCJraWQiOiJvbi0xIiwibmJmIjoxNzk5OTk5OTAwLCJwdWIiOiJnVGwzRHFoOUYxOVdvMVJtdzB4K3pNdU5pcEcwN2plaVhmWVBXNC9KczVRPSIsInB1cnBvc2VzIjpbInN1YnNjcmlwdGlvbiIsImFwcC1jb25maWciXX1dLCJyZXZva2VkIjpbIm9uLTEiXSwic2VyaWFsIjo4fQ",
+    "root_kid": "root-a",
+    "sig": "sXGM4fmPb1cHoXgCjPcUktYC71Zh2Y0YOxRKVThT0X5Jkrxp-dPzFFW6_7D6a0iP9vsmzvprxOSUKWFccWXrCw"
+  },
+  "now": 1800000000,
+  "root_signed": {
+    "envelope": "LBSIG1.root-a.1800000000.0.c4HI_XPOKPMzZYFh1K7dDAmfySV4kw_9ZQW1HGS4XRPjkxeWEyjanlU-XeMyKk7RM7DowgDZX9s9axiKuzHKCA",
+    "purpose": "node-binary"
+  },
+  "roots": {
+    "root-a": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+  },
+  "valid": {
+    "envelope": "LBSIG1.on-1.1800000000.1800000060.oTrt7kGf-KVxNVQDTmp_CnAoM-I8OoK6pkKyLjC1YOtRVTcf5J0a5OpID7CHJZ7SQsE9-FYsn9LZSrrS1hymCw",
+    "purpose": "subscription"
+  }
+}

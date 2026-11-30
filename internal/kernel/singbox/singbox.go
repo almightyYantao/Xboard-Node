@@ -101,6 +101,12 @@ func (s *SingBox) DialStats() (total, fails uint64) {
 }
 
 // DeviceRejects returns per-user device-limit refusals of the current
+// DrainDeviceProofUnproven returns, per user, the connections that arrived
+// without a handshake device proof since the last call, and resets the tally.
+func (s *SingBox) DrainDeviceProofUnproven() map[int]UnprovenStat {
+	return s.deviceProof.drainUnproven()
+}
+
 // tracker as (count, recent IPs).
 func (s *SingBox) DeviceRejects() map[int]DeviceRejectStat {
 	if ct := s.connTrackerSafe(); ct != nil {

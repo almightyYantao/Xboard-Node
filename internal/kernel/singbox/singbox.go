@@ -584,6 +584,7 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 		if s.connTracker != nil {
 			s.connTracker.SetUserMap(buildUserMap(users))
 		}
+		s.closeRevokedLocked(s.users, users)
 		s.users = users
 		s.deviceProof.sync(s.nodeConfig, s.users)
 		return 0, 0, nil
@@ -592,9 +593,53 @@ func (s *SingBox) UpdateUsers(users []model.UserSpec) (added, removed int, err e
 	if err = s.reloadInboundsLocked(users); err != nil {
 		return 0, 0, err
 	}
+	s.closeRevokedLocked(s.users, users)
 	s.users = users
 	s.deviceProof.sync(s.nodeConfig, s.users)
 	return
+}
+
+// closeRevokedLocked closes connections that should not outlive a user-list
+// change. Removing a credential from the inbound only stops new connections;
+// the ones already open would otherwise run on for as long as the client
+// keeps them, which for a copied config is exactly the wrong outcome.
+//
+// Two cases, and deliberately not "every credential that left the list":
+//
+//   - The panel names a credential as revoked (sign-out, release, expiry).
+//   - A user has no entry left at all (disabled, removed, or their last
+//     credential ran out).
+//
+// A credential that merely rotated out is in neither: the client has moved
+// to the new one, but its long-lived connections still ride on the old one,
+// and cutting those on every rotation would break them twice a day.
+//
+// Must be called with s.mu held, after the inbounds were updated.
+func (s *SingBox) closeRevokedLocked(oldUsers, newUsers []model.UserSpec) {
+	if s.connTracker == nil {
+		return
+	}
+	closed := 0
+	stillThere := make(map[int]struct{}, len(newUsers))
+	for _, u := range newUsers {
+		stillThere[u.ID] = struct{}{}
+		for _, c := range u.RevokedCredentials {
+			closed += s.connTracker.CloseCredential(c)
+		}
+	}
+	gone := make(map[int]struct{})
+	for _, u := range oldUsers {
+		if _, ok := stillThere[u.ID]; !ok {
+			gone[u.ID] = struct{}{}
+		}
+	}
+	for id := range gone {
+		closed += s.connTracker.CloseUser(id)
+	}
+	if closed > 0 {
+		nlog.Core().Info("singbox: closed connections of revoked credentials",
+			"connections", closed, "users_removed", len(gone))
+	}
 }
 
 // reloadInboundsLocked hot-swaps inbound users using UpdatableInbound.

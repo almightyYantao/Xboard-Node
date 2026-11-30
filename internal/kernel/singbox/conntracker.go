@@ -137,6 +137,9 @@ func (u *userStats) aliveIPList() map[string]bool {
 type connRef struct {
 	closer io.Closer
 	userID int
+	// uuid is the credential the connection authenticated with. A user can
+	// hold several; revoking one must not touch the others' connections.
+	uuid string
 }
 
 type ConnTracker struct {
@@ -566,7 +569,7 @@ func (t *ConnTracker) RoutedConnection(
 
 	// Store conn reference for force-close support
 	t.usersMu.Lock()
-	t.connMap[connID] = connRef{closer: conn, userID: uid}
+	t.connMap[connID] = connRef{closer: conn, userID: uid, uuid: uuid}
 	t.usersMu.Unlock()
 
 	var lim *rate.Limiter
@@ -645,7 +648,7 @@ func (t *ConnTracker) RoutedPacketConnection(
 
 	// Store conn reference for force-close support (TCP + UDP).
 	t.usersMu.Lock()
-	t.connMap[connID] = connRef{closer: conn, userID: uid}
+	t.connMap[connID] = connRef{closer: conn, userID: uid, uuid: uuid}
 	t.usersMu.Unlock()
 
 	var lim *rate.Limiter
@@ -860,6 +863,39 @@ func (t *ConnTracker) CloseByUUID(uuid string) int {
 	}
 	t.usersMu.RUnlock()
 
+	for _, c := range closers {
+		c.Close()
+	}
+	return len(closers)
+}
+
+// CloseCredential force-closes the connections that authenticated with one
+// credential, leaving the same user's other credentials alone. Unlike
+// CloseByUUID it does not go through uuidMap: by the time a credential is
+// revoked it is no longer in the user list.
+func (t *ConnTracker) CloseCredential(uuid string) int {
+	if uuid == "" {
+		return 0
+	}
+	return t.closeMatching(func(ref connRef) bool { return ref.uuid == uuid })
+}
+
+// CloseUser force-closes every connection of a user, whichever credential
+// it used.
+func (t *ConnTracker) CloseUser(userID int) int {
+	return t.closeMatching(func(ref connRef) bool { return ref.userID == userID })
+}
+
+func (t *ConnTracker) closeMatching(match func(connRef) bool) int {
+	// Snapshot under the read lock, close after releasing it; see CloseByUUID.
+	t.usersMu.RLock()
+	closers := make([]io.Closer, 0, 8)
+	for _, ref := range t.connMap {
+		if ref.closer != nil && match(ref) {
+			closers = append(closers, ref.closer)
+		}
+	}
+	t.usersMu.RUnlock()
 	for _, c := range closers {
 		c.Close()
 	}

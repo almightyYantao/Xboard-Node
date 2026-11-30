@@ -1693,6 +1693,12 @@ func computeUserHash(users []model.UserSpec) string {
 		// A session that logs in, logs out or re-enrols changes which device
 		// keys the node must accept, without changing anything else about
 		// the user.
+		// A newly revoked credential has to reach the kernel even when the
+		// set of valid credentials did not change in this round.
+		for _, c := range u.RevokedCredentials {
+			io.WriteString(h, "\x03")
+			io.WriteString(h, c)
+		}
 		for _, k := range u.DeviceProofs {
 			io.WriteString(h, "\x01")
 			io.WriteString(h, k.SID)

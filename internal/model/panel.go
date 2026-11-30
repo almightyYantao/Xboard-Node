@@ -281,13 +281,14 @@ func UserSpecsFromPanel(users []panel.User) []UserSpec {
 	out := make([]UserSpec, 0, len(users))
 	for _, user := range users {
 		out = append(out, UserSpec{
-			ID:                user.ID,
-			UUID:              user.UUID,
-			SpeedLimit:        user.SpeedLimit,
-			DeviceLimit:       user.DeviceLimit,
-			ACLGroups:         cloneStringSlice(user.ACLGroups),
-			DeviceProofs:      deviceProofKeysFromPanel(user.DeviceProofs),
-			DeviceProofExempt: user.DeviceProofExempt,
+			ID:                 user.ID,
+			UUID:               user.UUID,
+			SpeedLimit:         user.SpeedLimit,
+			DeviceLimit:        user.DeviceLimit,
+			ACLGroups:          cloneStringSlice(user.ACLGroups),
+			DeviceProofs:       deviceProofKeysFromPanel(user.DeviceProofs),
+			RevokedCredentials: cloneStringSlice(user.RevokedCredentials),
+			DeviceProofExempt:  user.DeviceProofExempt,
 		})
 	}
 	return out
@@ -425,13 +426,14 @@ func UserSpecsToPanel(users []UserSpec) []panel.User {
 	out := make([]panel.User, 0, len(users))
 	for _, user := range users {
 		out = append(out, panel.User{
-			ID:                user.ID,
-			UUID:              user.UUID,
-			SpeedLimit:        user.SpeedLimit,
-			DeviceLimit:       user.DeviceLimit,
-			ACLGroups:         cloneStringSlice(user.ACLGroups),
-			DeviceProofs:      deviceProofKeysToPanel(user.DeviceProofs),
-			DeviceProofExempt: user.DeviceProofExempt,
+			ID:                 user.ID,
+			UUID:               user.UUID,
+			SpeedLimit:         user.SpeedLimit,
+			DeviceLimit:        user.DeviceLimit,
+			ACLGroups:          cloneStringSlice(user.ACLGroups),
+			DeviceProofs:       deviceProofKeysToPanel(user.DeviceProofs),
+			RevokedCredentials: cloneStringSlice(user.RevokedCredentials),
+			DeviceProofExempt:  user.DeviceProofExempt,
 		})
 	}
 	return out

@@ -345,6 +345,11 @@ type User struct {
 	// public key its handshake device proof must verify under. Sent only when
 	// the node's device-proof mode is not off.
 	DeviceProofs []DeviceProofKey `json:"device_proofs,omitempty"`
+	// RevokedCredentials lists credentials of this user that the panel took
+	// back in the last few minutes (sign-out, release, expiry). They are no
+	// longer in the list, so no new connection can use them; the node also
+	// closes the connections already made with them.
+	RevokedCredentials []string `json:"revoked_credentials,omitempty"`
 	// DeviceProofExempt marks a user the panel allows to connect without a
 	// handshake device proof (the third-party-client allowlist).
 	DeviceProofExempt bool `json:"device_proof_exempt,omitempty"`

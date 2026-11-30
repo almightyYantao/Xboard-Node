@@ -135,34 +135,53 @@ func ComputeHash(nc *model.NodeSpec, users []model.UserSpec) string {
 	h.Write(configData)
 	sorted := make([]model.UserSpec, len(users))
 	copy(sorted, users)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	// By (ID, UUID): a user can have several entries, and the hash must not
+	// depend on the order the panel happened to list them in.
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].ID != sorted[j].ID {
+			return sorted[i].ID < sorted[j].ID
+		}
+		return sorted[i].UUID < sorted[j].UUID
+	})
 	for _, u := range sorted {
 		fmt.Fprintf(h, "%d:%s,", u.ID, u.UUID)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// userKey identifies one credential. A user can have several at once: the
+// panel sends one entry per live credential (the old UUID during a rotation
+// grace period, or one per device session), all with the same ID.
+type userKey struct {
+	id   int
+	uuid string
+}
+
 // UserDiff computes which users to add and which to remove when transitioning
 // from oldUsers to newUsers. This is a pure helper used by callers; kernels
 // may also use it internally.
+//
+// Entries are compared by (ID, UUID), not by ID alone. Keyed by ID only, two
+// entries for the same user collapse into whichever came last, and taking
+// away the other one goes unnoticed: nothing is removed, the inbound is not
+// reloaded, and a credential the panel has revoked keeps working.
 func UserDiff(oldUsers, newUsers []model.UserSpec) (toAdd, toRemove []model.UserSpec) {
-	oldMap := make(map[int]model.UserSpec, len(oldUsers))
+	oldSet := make(map[userKey]struct{}, len(oldUsers))
 	for _, u := range oldUsers {
-		oldMap[u.ID] = u
+		oldSet[userKey{u.ID, u.UUID}] = struct{}{}
 	}
-	newMap := make(map[int]model.UserSpec, len(newUsers))
+	newSet := make(map[userKey]struct{}, len(newUsers))
 	for _, u := range newUsers {
-		newMap[u.ID] = u
+		newSet[userKey{u.ID, u.UUID}] = struct{}{}
 	}
 
 	for _, u := range newUsers {
-		old, exists := oldMap[u.ID]
-		if !exists || old.UUID != u.UUID {
+		if _, exists := oldSet[userKey{u.ID, u.UUID}]; !exists {
 			toAdd = append(toAdd, u)
 		}
 	}
 	for _, u := range oldUsers {
-		if _, exists := newMap[u.ID]; !exists {
+		if _, exists := newSet[userKey{u.ID, u.UUID}]; !exists {
 			toRemove = append(toRemove, u)
 		}
 	}

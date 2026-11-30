@@ -130,6 +130,9 @@ type UserSpec struct {
 	// DeviceProofs are the device keys enrolled for this user's live
 	// sessions; a handshake device proof must verify under one of them.
 	DeviceProofs []DeviceProofKey
+	// RevokedCredentials are credentials of this user the panel took back
+	// recently; connections made with them are closed.
+	RevokedCredentials []string
 	// DeviceProofExempt lets this user connect without a handshake device
 	// proof even when the node enforces it.
 	DeviceProofExempt bool

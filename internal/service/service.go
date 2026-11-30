@@ -1668,7 +1668,13 @@ func computeConfigHash(cfg *model.NodeSpec) string {
 func computeUserHash(users []model.UserSpec) string {
 	sorted := make([]model.UserSpec, len(users))
 	copy(sorted, users)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	// By (ID, UUID): several entries can share an ID (one per credential).
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].ID != sorted[j].ID {
+			return sorted[i].ID < sorted[j].ID
+		}
+		return sorted[i].UUID < sorted[j].UUID
+	})
 
 	h := sha256.New()
 	var buf [8]byte
@@ -1690,6 +1696,12 @@ func computeUserHash(users []model.UserSpec) string {
 		// A session that logs in, logs out or re-enrols changes which device
 		// keys the node must accept, without changing anything else about
 		// the user.
+		// A newly revoked credential has to reach the kernel even when the
+		// set of valid credentials did not change in this round.
+		for _, c := range u.RevokedCredentials {
+			io.WriteString(h, "\x03")
+			io.WriteString(h, c)
+		}
 		for _, k := range u.DeviceProofs {
 			io.WriteString(h, "\x01")
 			io.WriteString(h, k.SID)

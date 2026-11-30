@@ -1256,6 +1256,7 @@ func (s *Service) pushReportAsync() {
 	metrics := s.buildMetrics(status)
 	metrics["kernel_status"] = s.kernel.IsRunning()
 	s.addDeviceProofReport(metrics)
+	s.addCredentialSources(metrics)
 
 	go func() {
 		defer s.pushActive.Store(false)
@@ -1290,6 +1291,7 @@ func (s *Service) pushReportSync() {
 	metrics := s.buildMetrics(status)
 	metrics["kernel_status"] = s.kernel.IsRunning()
 	s.addDeviceProofReport(metrics)
+	s.addCredentialSources(metrics)
 
 	if err := s.sink.Report(controlplane.ReportPayload{Traffic: traffic, Alive: aliveIPs, Online: online, CPU: status.CPU, Mem: [2]uint64{status.MemTotal, status.MemUsed}, Swap: [2]uint64{status.SwapTotal, status.SwapUsed}, Disk: [2]uint64{status.DiskTotal, status.DiskUsed}, Metrics: metrics}); err != nil {
 		nlog.Core().Warn("failed to push final report", "error", err)
@@ -1892,6 +1894,24 @@ func (s *Service) addDeviceProofReport(metrics map[string]interface{}) {
 		users[strconv.Itoa(uid)] = st
 	}
 	metrics["device_proof_unproven"] = users
+}
+
+// credentialSourcer is the kernel capability behind the credential-source
+// report (sing-box only).
+type credentialSourcer interface {
+	CredentialSources() map[string][]string
+}
+
+// addCredentialSources attaches where each credential is currently in use
+// from. A snapshot, not a tally: nothing is reset by reading it.
+func (s *Service) addCredentialSources(metrics map[string]interface{}) {
+	c, ok := s.kernel.(credentialSourcer)
+	if !ok {
+		return
+	}
+	if sources := c.CredentialSources(); len(sources) > 0 {
+		metrics["cred_sources"] = sources
+	}
 }
 
 type deviceRejecter interface {

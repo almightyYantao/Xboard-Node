@@ -140,6 +140,8 @@ type connRef struct {
 	// uuid is the credential the connection authenticated with. A user can
 	// hold several; revoking one must not touch the others' connections.
 	uuid string
+	// sourceIP is where the connection came from, without the port.
+	sourceIP string
 }
 
 type ConnTracker struct {
@@ -569,7 +571,7 @@ func (t *ConnTracker) RoutedConnection(
 
 	// Store conn reference for force-close support
 	t.usersMu.Lock()
-	t.connMap[connID] = connRef{closer: conn, userID: uid, uuid: uuid}
+	t.connMap[connID] = connRef{closer: conn, userID: uid, uuid: uuid, sourceIP: sourceIP}
 	t.usersMu.Unlock()
 
 	var lim *rate.Limiter
@@ -648,7 +650,7 @@ func (t *ConnTracker) RoutedPacketConnection(
 
 	// Store conn reference for force-close support (TCP + UDP).
 	t.usersMu.Lock()
-	t.connMap[connID] = connRef{closer: conn, userID: uid, uuid: uuid}
+	t.connMap[connID] = connRef{closer: conn, userID: uid, uuid: uuid, sourceIP: sourceIP}
 	t.usersMu.Unlock()
 
 	var lim *rate.Limiter
@@ -867,6 +869,49 @@ func (t *ConnTracker) CloseByUUID(uuid string) int {
 		c.Close()
 	}
 	return len(closers)
+}
+
+// maxSourcesPerCredential bounds what is reported for one credential. Two is
+// already the interesting number; a handful shows the shape of it.
+const maxSourcesPerCredential = 8
+
+// CredentialSources returns, for every credential that has open connections
+// right now, the distinct source addresses of those connections (sorted).
+//
+// A session credential belongs to one device. The panel uses this to notice
+// the same credential in use from two places at once, which is what a copied
+// config looks like. The node only reports; whether two addresses are one
+// device (dual stack, a network with several exits, a Wi-Fi to cellular
+// switch whose old connections have not died yet) is for the panel to judge
+// with more context than a single node has.
+func (t *ConnTracker) CredentialSources() map[string][]string {
+	t.usersMu.RLock()
+	sets := make(map[string]map[string]struct{})
+	for _, ref := range t.connMap {
+		if ref.uuid == "" || ref.sourceIP == "" {
+			continue
+		}
+		set := sets[ref.uuid]
+		if set == nil {
+			set = make(map[string]struct{}, 1)
+			sets[ref.uuid] = set
+		}
+		if len(set) < maxSourcesPerCredential {
+			set[ref.sourceIP] = struct{}{}
+		}
+	}
+	t.usersMu.RUnlock()
+
+	out := make(map[string][]string, len(sets))
+	for uuid, set := range sets {
+		ips := make([]string, 0, len(set))
+		for ip := range set {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		out[uuid] = ips
+	}
+	return out
 }
 
 // CloseCredential force-closes the connections that authenticated with one

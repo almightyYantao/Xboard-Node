@@ -206,6 +206,8 @@ func run(args []string) error {
 		return runBind(append([]string{"remove-machine"}, args[1:]...))
 	case "start", "stop", "restart", "enable", "disable":
 		return runService(args)
+	case "enroll":
+		return runEnroll(args[1:])
 	case "upgrade":
 		return runUpgrade(args[1:])
 	case "uninstall":
@@ -242,6 +244,7 @@ func printUsage() {
   xbctl bind remove <instance-id>
   xbctl bind remove-node --panel URL --node-id ID
   xbctl bind remove-machine --panel URL --machine-id ID
+  xbctl enroll --panel URL --code CODE [--key-file PATH]
   xbctl upgrade [--version VERSION]
   xbctl uninstall [--purge] [--yes]
   xbctl version

@@ -164,6 +164,7 @@ func (p *PanelControlPlane) newPushClient(metricsFn func() map[string]interface{
 		},
 		metricsFn,
 	)
+	inner.SetSigner(p.client.SignerSource())
 	return &panelPushClient{inner: inner}
 }
 

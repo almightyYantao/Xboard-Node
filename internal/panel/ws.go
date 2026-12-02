@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cedar2025/xboard-node/internal/nlog"
+	"github.com/cedar2025/xboard-node/internal/nodekey"
 	"github.com/gorilla/websocket"
 )
 
@@ -116,6 +117,7 @@ type WSClient struct {
 	onEvent  func(WSEvent)
 	onStatus func(WSStatusChange)
 	onPing   func() map[string]interface{}
+	signer   *nodekey.Source
 
 	cfg WSClientConfig
 
@@ -158,6 +160,10 @@ func NewWSClient(wsURL string, token string, nodeID int, cfg WSClientConfig, onE
 		connLog:  nlog.Streak{Name: "ws connection"},
 	}
 }
+
+// SetSigner makes the handshake carry the node's request signature (see
+// package nodekey). Call before Run.
+func (w *WSClient) SetSigner(s *nodekey.Source) { w.signer = s }
 
 func (w *WSClient) IsConnected() bool { return w.connected.Load() }
 
@@ -237,6 +243,11 @@ func (w *WSClient) connect(ctx context.Context) error {
 	header := http.Header{}
 	if w.token != "" {
 		header.Set("Authorization", "Bearer "+w.token)
+	}
+	if key := w.signer.Key(); key != nil {
+		if err := key.Sign(header, http.MethodGet, u.RequestURI(), nil); err != nil {
+			return fmt.Errorf("sign handshake: %w", err)
+		}
 	}
 	conn, _, err := dialer.DialContext(ctx, u.String(), header)
 	if err != nil {

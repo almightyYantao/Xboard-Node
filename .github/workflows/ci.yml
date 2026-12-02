@@ -127,6 +127,11 @@ jobs:
         with:
           merge-multiple: true
           path: dist
+      # 发布物的哈希清单。离线根密钥按它签名（面板仓库的 tools/lb-rootsign.py：
+      # request --purpose node-binary --sums SHA256SUMS），签出来的 .lbsig 由人
+      # 传回这个 Release。流水线里没有、也不该有根密钥。
+      - name: Hash the release files
+        run: cd dist && sha256sum xboard-node-linux-* xbctl-linux-* > SHA256SUMS && cat SHA256SUMS
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
@@ -139,3 +144,4 @@ jobs:
             dist/xbctl-linux-arm64
             dist/xboard-node-linux-arm
             dist/xbctl-linux-arm
+            dist/SHA256SUMS

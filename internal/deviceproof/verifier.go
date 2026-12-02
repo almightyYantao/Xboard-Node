@@ -91,6 +91,17 @@ type Verifier struct {
 
 	unprovenMu sync.Mutex
 	unproven   map[netip.AddrPort]int // live connections that sent no proof, by peer address
+	// proven: live connections whose proof verified, by peer address → the
+	// session the proof was for. The proof says "this is session S's
+	// device"; the proxy protocol then says "this is user U". Nothing ties
+	// the two together at the handshake, so the caller compares them once
+	// the user is known (see ProvenSession).
+	proven map[netip.AddrPort]provenPeer
+}
+
+type provenPeer struct {
+	sid string
+	n   int
 }
 
 // NewVerifier builds a verifier. onFail may be nil.
@@ -101,6 +112,7 @@ func NewVerifier(mode Mode, nodeID string, lookup DeviceLookup, onFail func(Fail
 		now:      time.Now,
 		nonces:   make(map[[nonceLen]byte]int64),
 		unproven: make(map[netip.AddrPort]int),
+		proven:   make(map[netip.AddrPort]provenPeer),
 	}
 	v.mode.Store(mode)
 	v.nodeID.Store(nodeID)
@@ -148,6 +160,24 @@ func peerOf(conn net.Conn) (netip.AddrPort, bool) {
 		}
 	}
 	return netip.AddrPort{}, false
+}
+
+// ProvenSession returns the session a live connection from this peer address
+// proved itself as. ok is false when the connection sent no proof, or one
+// that did not verify (report mode).
+func (v *Verifier) ProvenSession(peer netip.AddrPort) (sid string, ok bool) {
+	v.unprovenMu.Lock()
+	defer v.unprovenMu.Unlock()
+	p, ok := v.proven[normalizePeer(peer)]
+	return p.sid, ok
+}
+
+// ProvenCount is the number of peer addresses with a verified proof currently
+// remembered.
+func (v *Verifier) ProvenCount() int {
+	v.unprovenMu.Lock()
+	defer v.unprovenMu.Unlock()
+	return len(v.proven)
 }
 
 // UnprovenCount is the number of peer addresses currently remembered.
@@ -208,14 +238,37 @@ func (v *Verifier) AfterServerHandshake(ctx context.Context, conn aTLS.Conn) (aT
 		}}, nil
 	}
 
-	if failure := v.verify(conn); failure != nil {
+	sid, failure := v.verify(conn)
+	if failure != nil {
 		err := v.fail(conn, *failure)
 		if mode == ModeEnforce {
 			return nil, err
 		}
+		// Report mode: carry on. Nothing is remembered for this connection,
+		// so there is no session to compare the user against later.
+		return conn, nil
 	}
 	// The preamble was consumed whole; the proxy protocol follows directly.
-	return conn, nil
+	peer, ok := peerOf(conn)
+	if !ok {
+		// Cannot be found again once the user is known. The proof itself
+		// was good, so let it through; only the session ↔ user comparison
+		// is skipped.
+		return conn, nil
+	}
+	v.unprovenMu.Lock()
+	p := v.proven[peer]
+	v.proven[peer] = provenPeer{sid: sid, n: p.n + 1}
+	v.unprovenMu.Unlock()
+	return &provenConn{Conn: conn, onClose: func() {
+		v.unprovenMu.Lock()
+		if p := v.proven[peer]; p.n <= 1 {
+			delete(v.proven, peer)
+		} else {
+			v.proven[peer] = provenPeer{sid: p.sid, n: p.n - 1}
+		}
+		v.unprovenMu.Unlock()
+	}}, nil
 }
 
 func (v *Verifier) fail(conn aTLS.Conn, f Failure) error {
@@ -228,20 +281,21 @@ func (v *Verifier) fail(conn aTLS.Conn, f Failure) error {
 	return fmt.Errorf("device proof: %s: %w", f.Step, f.Err)
 }
 
-// verify reads the rest of the preamble and checks it. It always consumes the
-// full preamble when the framing is intact, so report mode can carry on.
-func (v *Verifier) verify(conn aTLS.Conn) *Failure {
+// verify reads the rest of the preamble and checks it, returning the session
+// the proof is for. It always consumes the full preamble when the framing is
+// intact, so report mode can carry on.
+func (v *Verifier) verify(conn aTLS.Conn) (string, *Failure) {
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
-		return &Failure{Step: StepFormat, Err: err}
+		return "", &Failure{Step: StepFormat, Err: err}
 	}
 	certLen := int(binary.BigEndian.Uint16(lenBuf[:]))
 	if certLen == 0 || certLen > maxCertLen {
-		return &Failure{Step: StepFormat, Err: fmt.Errorf("certificate length %d", certLen)}
+		return "", &Failure{Step: StepFormat, Err: fmt.Errorf("certificate length %d", certLen)}
 	}
 	rest := make([]byte, certLen+tailLen)
 	if _, err := io.ReadFull(conn, rest); err != nil {
-		return &Failure{Step: StepFormat, Err: err}
+		return "", &Failure{Step: StepFormat, Err: err}
 	}
 	certRaw, tail := string(rest[:certLen]), rest[certLen:]
 	ts := binary.BigEndian.Uint64(tail[:8])
@@ -251,47 +305,47 @@ func (v *Verifier) verify(conn aTLS.Conn) *Failure {
 
 	cert, err := parseCert(certRaw)
 	if err != nil {
-		return &Failure{Step: StepFormat, Err: err}
+		return "", &Failure{Step: StepFormat, Err: err}
 	}
 	sid := cert.claims.SID
 
 	// 1. The certificate was signed by the device registered for this session.
 	devicePub, ok := v.lookup(sid)
 	if !ok {
-		return &Failure{Step: StepDevice, SID: sid, Err: errors.New("session has no registered device")}
+		return "", &Failure{Step: StepDevice, SID: sid, Err: errors.New("session has no registered device")}
 	}
 	if dkid, err := DeviceKeyID(devicePub); err != nil || dkid != cert.claims.DKID {
-		return &Failure{Step: StepDevice, SID: sid, Err: errors.New("device key id mismatch")}
+		return "", &Failure{Step: StepDevice, SID: sid, Err: errors.New("device key id mismatch")}
 	}
 	digest := sha256.Sum256(cert.signed)
 	if !ecdsa.VerifyASN1(devicePub, digest[:], cert.sig) {
-		return &Failure{Step: StepDevice, SID: sid, Err: errors.New("bad device signature")}
+		return "", &Failure{Step: StepDevice, SID: sid, Err: errors.New("bad device signature")}
 	}
 
 	// 2. Certificate validity and handshake freshness.
 	now := v.now()
 	if now.Unix() < cert.claims.IAT-int64(clockSkew/time.Second) || now.Unix() > cert.claims.EXP {
-		return &Failure{Step: StepExpired, SID: sid, Err: errors.New("certificate not valid now")}
+		return "", &Failure{Step: StepExpired, SID: sid, Err: errors.New("certificate not valid now")}
 	}
 	if d := now.Sub(time.Unix(int64(ts), 0)); d > clockSkew || d < -clockSkew {
-		return &Failure{Step: StepClock, SID: sid, Err: fmt.Errorf("handshake timestamp off by %s", d)}
+		return "", &Failure{Step: StepClock, SID: sid, Err: fmt.Errorf("handshake timestamp off by %s", d)}
 	}
 
 	// 3. The handshake signature is bound to this TLS session.
 	state := conn.ConnectionState()
 	exporter, err := state.ExportKeyingMaterial(ExporterLabel, nil, ExporterLen)
 	if err != nil {
-		return &Failure{Step: StepInternal, SID: sid, Err: fmt.Errorf("tls exporter: %w", err)}
+		return "", &Failure{Step: StepInternal, SID: sid, Err: fmt.Errorf("tls exporter: %w", err)}
 	}
 	if !ed25519.Verify(cert.ephemPK, handshakeMessage(v.nodeID.Load().(string), ts, nonce[:], exporter), sig) {
-		return &Failure{Step: StepBinding, SID: sid, Err: errors.New("handshake signature does not match this connection")}
+		return "", &Failure{Step: StepBinding, SID: sid, Err: errors.New("handshake signature does not match this connection")}
 	}
 
 	// 4. One-time nonce. Checked last so only otherwise-valid proofs use a slot.
 	if !v.rememberNonce(nonce, int64(ts), now) {
-		return &Failure{Step: StepReplay, SID: sid, Err: errors.New("nonce reused")}
+		return "", &Failure{Step: StepReplay, SID: sid, Err: errors.New("nonce reused")}
 	}
-	return nil
+	return sid, nil
 }
 
 // rememberNonce records a nonce and reports whether it was new.
@@ -316,6 +370,26 @@ func (v *Verifier) rememberNonce(nonce [nonceLen]byte, ts int64, now time.Time) 
 	v.nonces[nonce] = ts
 	return true
 }
+
+// provenConn exists only to learn when a connection with a verified proof
+// closes, so its entry can be dropped. It adds nothing to the data path: it
+// declares itself replaceable, so sing-box reads from and writes to the TLS
+// connection underneath directly, exactly as it would without the wrapper.
+type provenConn struct {
+	aTLS.Conn
+
+	onClose   func()
+	closeOnce sync.Once
+}
+
+func (c *provenConn) Close() error {
+	c.closeOnce.Do(c.onClose)
+	return c.Conn.Close()
+}
+
+func (c *provenConn) Upstream() any           { return c.Conn }
+func (c *provenConn) ReaderReplaceable() bool { return true }
+func (c *provenConn) WriterReplaceable() bool { return true }
 
 // replayConn hands back bytes that were read while looking for a preamble.
 //

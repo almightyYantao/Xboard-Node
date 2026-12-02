@@ -19,6 +19,7 @@ import (
 
 	"github.com/cedar2025/xboard-node/internal/config"
 	"github.com/cedar2025/xboard-node/internal/nlog"
+	"github.com/cedar2025/xboard-node/internal/nodekey"
 	"github.com/go-viper/mapstructure/v2"
 )
 
@@ -41,6 +42,8 @@ type Client struct {
 	// health is shared by every Client cloned via ForNode (they share httpClient),
 	// so consecutive timeouts from any node count against the same connection pool.
 	health *connHealth
+	// signer is shared by every Client cloned via ForNode.
+	signer *nodekey.Source
 
 	configETag string
 	userETag   string
@@ -62,8 +65,13 @@ func NewClient(cfg config.PanelConfig) *Client {
 			Transport: newResettableTransport(newTransport),
 		},
 		health: &connHealth{},
+		signer: nodekey.NewSource(cfg.NodeKeyFile),
 	}
 }
+
+// SignerSource is the node key this client signs with, for the WebSocket
+// client to share.
+func (c *Client) SignerSource() *nodekey.Source { return c.signer }
 
 const (
 	requestTimeout = 30 * time.Second
@@ -177,6 +185,7 @@ func (c *Client) ForNode(nodeID int) *Client {
 		machineID:  c.machineID,
 		httpClient: c.httpClient,
 		health:     c.health,
+		signer:     c.signer,
 	}
 }
 
@@ -578,21 +587,33 @@ func (c *Client) postJSON(path string, payload map[string]interface{}) error {
 func (c *Client) doRequest(method, path string, body []byte, ifNoneMatch string) (*http.Response, error) {
 	fullURL := c.baseURL + path
 
-	var bodyReader io.Reader
+	// sent is the exact body that goes on the wire: the signature covers it.
+	var sent []byte
 	if method == "GET" {
 		fullURL += "?" + c.authQuery().Encode()
 	} else if body != nil {
-		bodyReader = bytes.NewReader(body)
+		sent = body
 	} else {
 		authOnly := make(map[string]interface{})
 		c.injectAuth(authOnly)
-		merged, _ := json.Marshal(authOnly)
-		bodyReader = bytes.NewReader(merged)
+		sent, _ = json.Marshal(authOnly)
+	}
+	var bodyReader io.Reader
+	if sent != nil {
+		bodyReader = bytes.NewReader(sent)
 	}
 
 	req, err := http.NewRequest(method, fullURL, bodyReader)
 	if err != nil {
 		return nil, err
+	}
+	// Once enrolled, every request is signed with the node's own key. The
+	// token still goes along: the panel decides, per machine, when to stop
+	// accepting it.
+	if key := c.signer.Key(); key != nil {
+		if err := key.Sign(req.Header, method, req.URL.RequestURI(), sent); err != nil {
+			return nil, fmt.Errorf("sign request: %w", err)
+		}
 	}
 
 	req.Header.Set("Content-Type", "application/json")

@@ -99,6 +99,10 @@ type PanelConfig struct {
 	NodeID    int    `yaml:"node_id"`
 	NodeType  string `yaml:"node_type"`
 	MachineID int    `yaml:"-"`
+	// NodeKeyFile is the node's request-signing key, written by `xbctl
+	// enroll`. Empty means the default location. A node without the file
+	// sends unsigned (token-only) requests.
+	NodeKeyFile string `yaml:"node_key_file,omitempty"`
 }
 
 type NodeConfig struct {

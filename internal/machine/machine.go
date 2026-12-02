@@ -481,6 +481,7 @@ func (o *Orchestrator) tryStartWS(ctx context.Context) {
 		o.onWSStatus,
 		nil, // per-node status is sent via machineNodePush
 	)
+	o.ws.SetSigner(o.client.SignerSource())
 
 	wsCtx, wsCancel := context.WithCancel(ctx)
 	o.wsCancel = wsCancel

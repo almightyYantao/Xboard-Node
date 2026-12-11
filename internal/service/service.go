@@ -1491,6 +1491,14 @@ func (s *Service) buildMetrics(status monitor.Status) map[string]interface{} {
 	m["uptime"] = status.Uptime
 	m["goroutines"] = status.Goroutines
 
+	// The certificate this node is serving, so the panel can warn before it
+	// expires (and say which node) instead of users finding out.
+	if s.cert != nil {
+		if info := s.cert.Info(); info != nil {
+			m["tls_cert"] = info
+		}
+	}
+
 	// Active connections (last measured during tracker.Process()).
 	m["active_connections"] = s.tracker.ActiveConnections()
 	m["total_connections"] = s.tracker.TotalConnections()
